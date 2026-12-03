@@ -1447,7 +1447,7 @@ export class BattleSim {
       m.vx += ((m.x - e.x) / dd) * knock;
       m.vy += ((m.y - e.y) / dd) * knock;
       const was = m.alive;
-      this.hurtMouse(m, kind === "stomp" ? 14 : e.damage, "sweep", e);
+      this.hurtMouse(m, kind === "stomp" ? 18 : e.damage, "sweep", e);
       if (was && !m.alive) killed++;
       hits++;
     }
