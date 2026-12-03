@@ -1,7 +1,8 @@
 import Phaser from "phaser";
 import { generateTextures } from "../assets/sprites";
 import { ASSETS, ENEMY_TEXTURE, MOUSE_DEAD_TEXTURE, MOUSE_TEXTURE } from "../assets/manifest";
-import type { BattleSim } from "../sim/battle";
+import type { BattleSim, SimEnemy } from "../sim/battle";
+import { drawTerrainCanvas, PALETTE_TINT, TERRAIN_RES } from "./terrainArt";
 import { Rng } from "../sim/rng";
 import type { BattleEvent, CommandKind } from "../sim/types";
 
@@ -20,6 +21,18 @@ const ENEMY_SCALE: Record<string, number> = {
   slime: 0.72,
   frog: 0.72,
   wagon: 0.8,
+  bomber: 0.72,
+  ant: 0.62,
+  crab: 0.8,
+  tower: 0.85,
+  queen: 0.88,
+};
+
+const RARE_TINT: Record<string, number> = {
+  beetle: 0xffd86a,
+  slime: 0xd8fff8,
+  crab: 0xf0fff4,
+  bomber: 0xffa0ff,
 };
 
 interface MouseGO {
@@ -34,8 +47,10 @@ interface EnemyGO {
   shadow: Phaser.GameObjects.Image;
   sprite: Phaser.GameObjects.Image;
   glow: Phaser.GameObjects.Image;
+  rareFx: Phaser.GameObjects.Image | null;
   lastX: number;
   lastY: number;
+  baseScale: number;
 }
 
 export class BattleScene extends Phaser.Scene {
@@ -59,6 +74,8 @@ export class BattleScene extends Phaser.Scene {
   private deco: Phaser.GameObjects.GameObject[] = [];
   private ground!: Phaser.GameObjects.TileSprite;
   private road: Phaser.GameObjects.TileSprite | null = null;
+  private terrainImg: Phaser.GameObjects.Image | null = null;
+  private fx: Phaser.GameObjects.Graphics | null = null;
   private camDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -74,6 +91,7 @@ export class BattleScene extends Phaser.Scene {
     this.ground = this.add.tileSprite(0, 0, w, h, ASSETS.ground).setOrigin(0, 0).setDepth(0);
     this.nets = this.add.graphics().setDepth(6);
     this.marks = this.add.graphics().setDepth(7);
+    this.fx = this.add.graphics().setDepth(8.5);
     this.cameras.main.setBackgroundColor("#1a1410");
     this.cameras.main.setBounds(0, 0, w, h);
     this.input.on("pointerdown", (p: Phaser.Input.Pointer) => {
@@ -197,15 +215,29 @@ export class BattleScene extends Phaser.Scene {
         .setScale(MOUSE_SCALE);
       this.miceGO.push({ shadow, sprite, lastX: m.x, lastY: m.y, dead: false });
     }
-    for (const e of sim.enemies) {
-      const tex = ENEMY_TEXTURE[e.kind] ?? ASSETS.enemyBeetle;
-      const sc = ENEMY_SCALE[e.kind] ?? 0.75;
-      const shadow = this.add.image(e.x, e.y + 14, ASSETS.shadow).setDepth(3).setScale(e.radius / 14).setAlpha(0.5);
-      const sprite = this.add.image(e.x, e.y, tex).setDepth(5.5).setScale(sc);
-      const glow = this.add.image(e.x, e.y, ASSETS.weakGlow).setDepth(5.2).setBlendMode(Phaser.BlendModes.ADD).setScale(0.7);
-      glow.setVisible(e.kind === "beetle");
-      this.enemyGO.push({ shadow, sprite, glow, lastX: e.x, lastY: e.y });
+    for (const e of sim.enemies) this.makeEnemyGO(e);
+  }
+
+  private makeEnemyGO(e: SimEnemy): void {
+    const tex = ENEMY_TEXTURE[e.kind] ?? ASSETS.enemyBeetle;
+    const sc = (ENEMY_SCALE[e.kind] ?? 0.75) * (e.rare ? 1.12 : 1);
+    const shadow = this.add.image(e.x, e.y + 14, ASSETS.shadow).setDepth(3).setScale(e.radius / 14).setAlpha(0.5);
+    const sprite = this.add.image(e.x, e.y, tex).setDepth(5.5).setScale(sc);
+    if (e.kind === "tower") sprite.setOrigin(0.5, 0.8);
+    if (e.rare) sprite.setTint(RARE_TINT[e.kind] ?? 0xffe080);
+    const glow = this.add.image(e.x, e.y, ASSETS.weakGlow).setDepth(5.2).setBlendMode(Phaser.BlendModes.ADD).setScale(0.7);
+    glow.setVisible(e.kind === "beetle" || e.kind === "queen");
+    let rareFx: Phaser.GameObjects.Image | null = null;
+    if (e.rare) {
+      rareFx = this.add.image(e.x, e.y, ASSETS.weakGlow).setDepth(5.1).setBlendMode(Phaser.BlendModes.ADD).setTint(0xffe080).setScale((e.radius / 24) * 1.4);
     }
+    if (this.sim && this.sim.time > 0.5) {
+      // summoned mid-fight: pop in
+      sprite.setScale(sc * 0.3);
+      this.tweens.add({ targets: sprite, scale: sc, duration: 380, ease: "Back.Out" });
+      this.burst(e.x, e.y, ASSETS.puff, 8, 0xb0a890);
+    }
+    this.enemyGO.push({ shadow, sprite, glow, rareFx, lastX: e.x, lastY: e.y, baseScale: sc });
   }
 
   private syncUnits(delta: number): void {
@@ -238,10 +270,16 @@ export class BattleScene extends Phaser.Scene {
       go.lastX = m.x;
       go.lastY = m.y;
     }
+    while (this.enemyGO.length < sim.enemies.length) this.makeEnemyGO(sim.enemies[this.enemyGO.length]!);
+    const now = this.time.now;
     for (let i = 0; i < sim.enemies.length; i++) {
       const e = sim.enemies[i]!;
       const go = this.enemyGO[i];
       if (!go) continue;
+      if (go.rareFx) {
+        go.rareFx.setVisible(e.alive);
+        go.rareFx.setPosition(e.x, e.y).setAlpha(0.45 + Math.sin(now / 180 + i) * 0.25);
+      }
       if (!e.alive) {
         go.sprite.setAlpha(e.captured ? 0 : Phaser.Math.Clamp(go.sprite.alpha - delta * 0.001, 0, 1));
         go.glow.setVisible(false);
@@ -253,18 +291,30 @@ export class BattleScene extends Phaser.Scene {
         continue;
       }
       go.sprite.setPosition(e.x, e.y);
-      go.shadow.setPosition(e.x, e.y + 14);
-      go.sprite.setRotation(e.facing);
+      go.shadow.setPosition(e.x, e.y + (e.kind === "tower" ? 4 : 14));
+      go.sprite.setRotation(e.structure ? 0 : e.facing);
       go.sprite.setDepth(5.5 + e.y / 10000);
-      if (e.kind === "beetle") {
-        if (e.cracked && go.sprite.texture.key !== ASSETS.enemyBeetleCrack) {
-          go.sprite.setTexture(ASSETS.enemyBeetleCrack);
-        }
+      if (e.kind === "beetle" || e.kind === "queen") {
+        const crackTex = e.kind === "queen" ? ASSETS.enemyQueenCrack : ASSETS.enemyBeetleCrack;
+        const baseTex = e.kind === "queen" ? ASSETS.enemyQueen : ASSETS.enemyBeetle;
+        const want = e.cracked ? crackTex : baseTex;
+        if (go.sprite.texture.key !== want) go.sprite.setTexture(want);
         const rearX = e.x - Math.cos(e.facing) * (e.radius + 2);
         const rearY = e.y - Math.sin(e.facing) * (e.radius + 2);
-        const pulse = 0.55 + Math.sin(this.time.now / 220) * 0.12 + e.marked * 0.25 + (e.cracked ? 0.2 : 0);
-        go.glow.setPosition(rearX, rearY).setAlpha(pulse).setScale(0.55 + e.marked * 0.2);
+        const pulse = 0.55 + Math.sin(now / 220) * 0.12 + e.marked * 0.25 + (e.cracked ? 0.2 : 0);
+        const gs = e.kind === "queen" ? 1.3 : 0.55;
+        go.glow.setPosition(rearX, rearY).setAlpha(pulse).setScale(gs + e.marked * 0.2);
         go.glow.setVisible(true);
+      }
+      if (e.kind === "bomber") {
+        const lit = e.fuse >= 0;
+        const want = lit ? ASSETS.enemyBomberLit : ASSETS.enemyBomber;
+        if (go.sprite.texture.key !== want) go.sprite.setTexture(want);
+        const sw = lit ? 1 + (1.6 - e.fuse) * 0.18 + Math.sin(now / 45) * 0.06 : 1 + Math.sin(now / 300 + i) * 0.03;
+        go.sprite.setScale(go.baseScale * sw);
+      }
+      if (e.kind === "tower") {
+        go.sprite.setScale(go.baseScale * (1 + (e.poisonCd < 0.5 ? (0.5 - e.poisonCd) * 0.16 : 0)), go.baseScale);
       }
       if (e.kind === "slime") {
         const wob = 1 + Math.sin(this.time.now / 140 + i) * 0.06;
@@ -310,6 +360,43 @@ export class BattleScene extends Phaser.Scene {
         this.nets.lineBetween(h.x, h.y, h.x + Math.cos(ang) * h.r, h.y + Math.sin(ang) * h.r);
       }
     }
+    // spore lobs
+    for (const h of sim.hazards) {
+      if (h.kind !== "spore" || h.ttl <= 0 || h.ox === undefined || h.oy === undefined) continue;
+      const k = 1 - h.ttl / h.maxTtl;
+      const x = h.ox + (h.x - h.ox) * k;
+      const gy = h.oy + (h.y - h.oy) * k;
+      const lift = Math.sin(Math.PI * k) * 160;
+      this.nets.fillStyle(0x000000, 0.22);
+      this.nets.fillEllipse(x, gy + 6, 16, 7);
+      this.nets.fillStyle(0xb890e0, 0.95);
+      this.nets.fillCircle(x, gy - lift, 7);
+      this.nets.fillStyle(0xf8f0ff, 0.9);
+      this.nets.fillCircle(x - 2, gy - lift - 2, 3);
+      // landing marker
+      this.nets.lineStyle(1.5, 0xc8a8f0, 0.25 + k * 0.5);
+      this.nets.strokeCircle(h.x, h.y, h.r * (1.2 - k * 0.2));
+    }
+    for (const e of sim.enemies) {
+      if (!e.alive) continue;
+      if (e.fuse >= 0) {
+        const R = e.rare ? 110 : 84;
+        const pulse = 0.35 + Math.sin(this.time.now / 60) * 0.25;
+        this.nets.lineStyle(3, 0xff5a2a, pulse + 0.3);
+        this.nets.strokeCircle(e.x, e.y, R);
+        this.nets.fillStyle(0xff7a30, 0.06 + (1.6 - e.fuse) * 0.06);
+        this.nets.fillCircle(e.x, e.y, R);
+      }
+      if (e.structure || e.boss || e.kind === "crab") {
+        const w = Math.max(60, e.radius * 2.2);
+        const y = e.y - (e.kind === "tower" ? 118 : e.radius + 26);
+        const f = Math.max(0, e.hp / e.maxHp);
+        this.marks.fillStyle(0x1a1410, 0.75);
+        this.marks.fillRect(e.x - w / 2 - 2, y - 2, w + 4, 10);
+        this.marks.fillStyle(e.boss ? (e.cracked ? 0xff8a40 : 0xd04a3a) : e.structure ? 0xb890e0 : 0xe07a52, 1);
+        this.marks.fillRect(e.x - w / 2, y, w * f, 6);
+      }
+    }
     // record-mouse mark lines, capped
     this.marks.lineStyle(1.2, 0xf0e4a8, 0.55);
     let lines = 0;
@@ -328,7 +415,7 @@ export class BattleScene extends Phaser.Scene {
     if (ev.kind === "shellCrack" && ev.x !== undefined && ev.y !== undefined) {
       this.cameras.main.shake(180, 0.004);
       this.burst(ev.x, ev.y, ASSETS.spark, 10, 0xffb060);
-      const ring = this.add.circle(ev.x, ev.y, 8, 0xff8a40, 0).setDepth(8);
+      const ring = this.temp(this.add.circle(ev.x, ev.y, 8, 0xff8a40, 0).setDepth(8));
       ring.setStrokeStyle(2, 0xffb060, 0.9);
       this.tweens.add({
         targets: ring,
@@ -339,12 +426,83 @@ export class BattleScene extends Phaser.Scene {
       });
     } else if (ev.kind === "capture" && ev.x !== undefined) {
       this.burst(ev.x!, ev.y ?? 0, ASSETS.markPing, 1, 0xa0e0d0);
+    } else if (ev.kind === "blast" && ev.x !== undefined && ev.y !== undefined) {
+      this.cameras.main.shake(260, 0.008);
+      const scorch = this.add.image(ev.x, ev.y, ASSETS.scorch).setDepth(1.6).setScale(1.5).setAlpha(0.85);
+      this.deco.push(scorch);
+      this.burst(ev.x, ev.y, ASSETS.spark, 18, 0xffa040);
+      this.burst(ev.x, ev.y, ASSETS.puff, 10, 0x8a6a50);
+      this.ring(ev.x, ev.y, 10, 96, 0xffc060, 380, 4);
+      const flash = this.temp(this.add.circle(ev.x, ev.y, 70, 0xfff0c0, 0.7).setDepth(9).setBlendMode(Phaser.BlendModes.ADD));
+      this.tweens.add({ targets: flash, alpha: 0, scale: 1.4, duration: 220, onComplete: () => flash.destroy() });
+    } else if ((ev.kind === "sweep" || ev.kind === "stomp") && ev.x !== undefined && ev.y !== undefined) {
+      const src = this.sim?.enemies.reduce<SimEnemy | null>((best, e) => {
+        if (!e.alive) return best;
+        const d = Math.hypot(e.x - ev.x!, e.y - ev.y!);
+        return !best || d < Math.hypot(best.x - ev.x!, best.y - ev.y!) ? e : best;
+      }, null);
+      if (ev.kind === "stomp") {
+        this.cameras.main.shake(320, 0.01);
+        this.ring(ev.x, ev.y, 30, (src?.radius ?? 54) + 110, 0xe8d8b0, 460, 6);
+        this.burst(ev.x, ev.y, ASSETS.puff, 16, 0xa89878);
+      } else if (src) {
+        this.cameras.main.shake(140, 0.004);
+        this.sweepArc(src.x, src.y, src.facing, src.attackRange + 16, 1.2);
+      }
+    } else if (ev.kind === "summon" && ev.x !== undefined && ev.y !== undefined) {
+      this.ring(ev.x, ev.y, 20, 120, 0xc4a35a, 520, 3);
+    } else if (ev.kind === "structure" && ev.x !== undefined && ev.y !== undefined) {
+      this.cameras.main.shake(300, 0.007);
+      this.burst(ev.x, ev.y - 40, ASSETS.puff, 22, 0xb8a8c8);
+      this.burst(ev.x, ev.y - 40, ASSETS.spark, 10, 0xd8c0f0);
+      const scorch = this.add.image(ev.x, ev.y, ASSETS.scorch).setDepth(1.6).setScale(1.2).setAlpha(0.6);
+      this.deco.push(scorch);
+    } else if (ev.kind === "rare" && ev.x !== undefined && ev.y !== undefined) {
+      this.ring(ev.x, ev.y, 12, 70, 0xffe080, 600, 3);
+      this.burst(ev.x, ev.y, ASSETS.spark, 12, 0xffe080);
     }
+  }
+
+  private transient = new Set<Phaser.GameObjects.GameObject>();
+  /** Short-lived FX: tracked so a scene reset never strands them on screen. */
+  private temp<T extends Phaser.GameObjects.GameObject>(o: T): T {
+    this.transient.add(o);
+    o.once(Phaser.GameObjects.Events.DESTROY, () => this.transient.delete(o));
+    return o;
+  }
+
+  private ring(x: number, y: number, r0: number, r1: number, color: number, ms: number, width: number): void {
+    const ring = this.temp(this.add.circle(x, y, r0, color, 0).setDepth(8.6));
+    ring.setStrokeStyle(width, color, 0.95);
+    this.tweens.add({ targets: ring, radius: r1, alpha: 0, duration: ms, onComplete: () => ring.destroy() });
+  }
+
+  private sweepArc(x: number, y: number, facing: number, reach: number, half: number): void {
+    const g = this.temp(this.add.graphics().setDepth(8.6));
+    const state = { t: 0 };
+    this.tweens.add({
+      targets: state,
+      t: 1,
+      duration: 300,
+      onUpdate: () => {
+        g.clear();
+        const a0 = facing - half;
+        const a1 = a0 + half * 2 * Math.min(1, state.t * 1.6);
+        g.fillStyle(0xffe0c0, 0.35 * (1 - state.t));
+        g.slice(x, y, reach, a0, a1, false);
+        g.fillPath();
+        g.lineStyle(3, 0xffffff, 0.7 * (1 - state.t));
+        g.beginPath();
+        g.arc(x, y, reach, a0, a1, false);
+        g.strokePath();
+      },
+      onComplete: () => g.destroy(),
+    });
   }
 
   private burst(x: number, y: number, tex: string, n: number, tint: number): void {
     for (let i = 0; i < n; i++) {
-      const im = this.add.image(x, y, tex).setDepth(9).setTint(tint).setBlendMode(Phaser.BlendModes.ADD);
+      const im = this.temp(this.add.image(x, y, tex).setDepth(9).setTint(tint).setBlendMode(Phaser.BlendModes.ADD));
       const a = Math.random() * Math.PI * 2;
       const d = 12 + Math.random() * 28;
       this.tweens.add({
@@ -370,6 +528,15 @@ export class BattleScene extends Phaser.Scene {
     this.ground.setPosition(-400, -400);
     this.ground.setSize(w + 800, h + 800);
     this.cameras.main.setBounds(-80, -80, w + 160, h + 160);
+    this.terrainImg?.destroy();
+    this.terrainImg = null;
+    this.ground.setTint(PALETTE_TINT[sim.stage.palette ?? "earth"] ?? 0xffffff);
+    const tc = drawTerrainCanvas(sim.stage);
+    if (tc) {
+      if (this.textures.exists("terrain-layer")) this.textures.remove("terrain-layer");
+      this.textures.addCanvas("terrain-layer", tc);
+      this.terrainImg = this.add.image(0, 0, "terrain-layer").setOrigin(0, 0).setScale(1 / TERRAIN_RES).setDepth(1.2);
+    }
     if (sim.stage.mode === "convoy") {
       this.road = this.add
         .tileSprite(0, sim.height * 0.5 - 70, w, 140, ASSETS.road)
@@ -382,6 +549,8 @@ export class BattleScene extends Phaser.Scene {
       const x = rng.float(40, w - 40);
       const y = rng.float(40, h - 40);
       const pick = rng.next();
+      const ground = sim.terrain.at(x, y);
+      if (ground === 1 || ground === 2) continue;
       const key = pick < 0.45 ? ASSETS.grass : pick < 0.62 ? ASSETS.fern : pick < 0.8 ? ASSETS.flower : pick < 0.92 ? ASSETS.crumb : ASSETS.rock;
       const sc = key === ASSETS.rock ? rng.float(0.7, 1.3) : rng.float(0.6, 1.2);
       const im = this.add.image(x, y, key).setDepth(key === ASSETS.rock ? 3.2 : 1.5).setScale(sc).setRotation(rng.float(-0.3, 0.3)).setAlpha(0.9);
@@ -443,7 +612,11 @@ export class BattleScene extends Phaser.Scene {
       g.sprite.destroy();
       g.shadow.destroy();
       g.glow.destroy();
+      g.rareFx?.destroy();
     }
+    this.fx?.clear();
+    for (const o of [...this.transient]) o.destroy();
+    this.transient.clear();
     this.miceGO = [];
     this.enemyGO = [];
     this.nets?.clear();

@@ -2,6 +2,7 @@ import type { Mutation, MouseRole, Template } from "./types";
 import type { CandidateRecord, TrainConfig } from "./training";
 import type { ValResult } from "./validate";
 import { Rng } from "./rng";
+import { fieldPortrait, isNewField } from "./fieldtalk";
 
 export interface Portrayal {
   /** Stored and shown name. Always includes the candidate index. */
@@ -70,6 +71,31 @@ export function portrayCandidate(
   rng: Rng,
 ): Portrayal {
   const f = extractFacts(rec, base);
+  const mut0 = f.mutations[0];
+  if (isNewField(rec.armor) && !(mut0 && mut0.kind !== "positive")) {
+    const w = rec.template.weights;
+    const fp = fieldPortrait(rec.armor!, {
+      kite: w.kite - base.weights.kite,
+      surround: w.surround - base.weights.surround,
+      phalanx: w.phalanx - base.weights.phalanx,
+      siege: w.siege - base.weights.siege,
+    });
+    let name: string | undefined;
+    if (fp.theme !== "plain") {
+      const order = fp.nicks.map((n) => ({ n, s: rng.next() })).sort((x, y) => x.s - y.s);
+      for (const { n } of order) {
+        if (!used.has(n) && !BANNED_END.test(n)) {
+          name = `#${f.index}「${n}」`;
+          break;
+        }
+      }
+    }
+    name = ensureUnique(name ?? `#${f.index}，损耗 ${pct(f.casualties)}`, used, f.index);
+    used.add(name);
+    const core = nicknameCore(name);
+    if (core) used.add(core);
+    return { name, comment: fp.comment, risk: riskFromFacts(f), distinctive: fp.theme !== "plain" };
+  }
   const theme = primaryTheme(f);
   const distinctive = theme !== "plain";
   const comment = writeComment(f, theme, rng);

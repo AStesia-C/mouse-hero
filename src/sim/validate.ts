@@ -16,10 +16,57 @@ export interface ValResult {
   captured: number;
   time: number;
   notes: string[];
+  field: ValField;
+  blastDeaths: number;
+  sweepDeaths: number;
+  swarmDeaths: number;
+  structures: number;
+  structuresTotal: number;
+  enemies: number;
+  /** Lowest remaining hp fraction among large targets (1 = untouched). */
+  largeHp: number;
 }
 
+export type ValField = "armor" | "mixed" | "capture" | "speed" | "blast" | "swarm" | "large" | "structure";
+
+export const FIELD_LABEL: Record<ValField, string> = {
+  armor: "纯铁壳",
+  mixed: "混编抽检",
+  capture: "活体拖拽",
+  speed: "高速通道",
+  blast: "爆囊温室",
+  swarm: "蚁潮通道",
+  large: "巨钳水槽",
+  structure: "哨塔靶场",
+};
+
 /** Validation field is intentionally not identical to live stages. */
-export function validationStage(kind: "armor" | "mixed" | "capture" | "speed"): StageDef {
+export function validationStage(kind: ValField): StageDef {
+  const base = { blurb: "", objective: "", width: 1100, height: 720, suggestedTotal: 48, timeLimit: 16 };
+  if (kind === "blast") {
+    return { ...base, id: "val-blast", name: "验证场 · 爆囊温室", mode: "encounter", seed: 83, enemies: [{ kind: "bomber", count: 4, spread: 110 }] };
+  }
+  if (kind === "swarm") {
+    return { ...base, id: "val-swarm", name: "验证场 · 蚁潮通道", mode: "encounter", seed: 87, enemies: [{ kind: "ant", count: 14, spread: 90 }] };
+  }
+  if (kind === "large") {
+    return { ...base, id: "val-large", name: "验证场 · 巨钳水槽", mode: "encounter", seed: 89, timeLimit: 18, enemies: [{ kind: "crab", count: 1, spread: 10 }] };
+  }
+  if (kind === "structure") {
+    return {
+      ...base,
+      id: "val-structure",
+      name: "验证场 · 哨塔靶场",
+      mode: "siege",
+      seed: 91,
+      timeLimit: 18,
+      enemies: [
+        { kind: "tower", count: 1, x: 860, y: 240, spread: 1 },
+        { kind: "tower", count: 1, x: 860, y: 480, spread: 1 },
+        { kind: "slime", count: 2, spread: 90, x: 620 },
+      ],
+    };
+  }
   if (kind === "mixed") {
     return {
       id: "val-mixed",
@@ -89,7 +136,7 @@ export function validationStage(kind: "armor" | "mixed" | "capture" | "speed"): 
   };
 }
 
-export function runValidation(template: Template, kind: "armor" | "mixed" | "capture" | "speed", seed: number): ValResult {
+export function runValidation(template: Template, kind: ValField, seed: number): ValResult {
   const stage = validationStage(kind);
   const mice = Math.min(48, stage.suggestedTotal);
   const support = supportFor(template);
@@ -131,6 +178,15 @@ export function runValidation(template: Template, kind: "armor" | "mixed" | "cap
     capture = Math.min(1, st.captured / Math.max(1, stage.captureGoal ?? 2)) * 0.7 + casualtyScore * 0.15;
     if (st.enemiesKilled > st.captured) capture -= 0.15;
     capture = Math.max(0, capture);
+  } else if (kind === "blast") {
+    specialist = killScore * 0.35 + casualtyScore * 0.3 + (1 - Math.min(1, st.blastDeaths / (start * 0.5))) * 0.35;
+  } else if (kind === "swarm") {
+    specialist = killScore * 0.4 + casualtyScore * 0.25 + (1 - Math.min(1, st.swarmDeaths / (start * 0.5))) * 0.35;
+  } else if (kind === "large") {
+    specialist = killScore * 0.45 + casualtyScore * 0.2 + (1 - Math.min(1, st.sweepDeaths / (start * 0.5))) * 0.25 + timeScore * 0.1;
+  } else if (kind === "structure") {
+    const s = st.structuresTotal > 0 ? st.structuresDestroyed / st.structuresTotal : 0;
+    specialist = s * 0.55 + casualtyScore * 0.2 + timeScore * 0.25;
   } else {
     specialist = killScore * 0.4 + timeScore * 0.2;
     generalist = killScore * 0.3;
@@ -142,6 +198,11 @@ export function runValidation(template: Template, kind: "armor" | "mixed" | "cap
   if (kind === "mixed" && st.poisonDeaths > 8) notes.push("毒雾里没有散开");
   if (kind === "capture" && st.enemiesKilled > st.captured) notes.push("下手太死，活体不够");
   if (kind === "speed" && killScore < 0.4) notes.push("追着影子跑");
+  if (kind === "blast" && st.blastDeaths > start * 0.3) notes.push("爆炸前没有散开");
+  if (kind === "blast" && st.blastDeaths < start * 0.08) notes.push("引信一亮就退");
+  if (kind === "swarm" && st.swarmDeaths > start * 0.3) notes.push("落单的被蚁群分食");
+  if (kind === "large" && st.sweepDeaths > start * 0.25) notes.push("在钳子前排队");
+  if (kind === "structure" && st.structuresDestroyed < st.structuresTotal) notes.push("哨塔没拆完");
 
   return {
     id: template.id,
@@ -156,6 +217,14 @@ export function runValidation(template: Template, kind: "armor" | "mixed" | "cap
     captured: st.captured,
     time: sim.time,
     notes,
+    field: kind,
+    blastDeaths: st.blastDeaths,
+    sweepDeaths: st.sweepDeaths,
+    swarmDeaths: st.swarmDeaths,
+    structures: st.structuresDestroyed,
+    structuresTotal: st.structuresTotal,
+    enemies: st.enemiesStart,
+    largeHp: sim.enemies.filter((e) => e.traits.large > 0.5).reduce((m, e) => Math.min(m, e.alive ? e.hp / e.maxHp : 0), 1),
   };
 }
 
@@ -196,15 +265,28 @@ export function combineScores(
   const crackTime = a?.crackTime ?? 99;
   const notes = [...(a?.notes ?? []), ...(b?.notes ?? []), ...(c?.notes ?? [])];
   if (goal === "specialize" && specialist > 0.7 && generalist < 0.35 && b) {
-    notes.push("在纯铁壳靶场很漂亮，混编抽检却有点愣");
+    notes.push(`在${FIELD_LABEL[a?.field ?? "armor"]}靶场很漂亮，混编抽检却有点愣`);
   }
   return { specialist, generalist, capture, casualties, crackTime, notes };
 }
 
-export function primaryKindsFromSamples(kinds: EnemyKind[]): "armor" | "speed" | "capture" {
-  const score = { beetle: 0, slime: 0, frog: 0, wagon: 0 } as Record<EnemyKind, number>;
-  for (const k of kinds) score[k] += 1;
-  if ((score.slime ?? 0) + (score.wagon ?? 0) > (score.beetle ?? 0) + 0.5) return "speed";
+/** Which validation field a sample mix is mostly about. */
+export function primaryKindsFromSamples(kinds: EnemyKind[], allowed?: ValField[]): ValField {
+  const score: Partial<Record<EnemyKind, number>> = {};
+  for (const k of kinds) score[k] = (score[k] ?? 0) + 1;
+  const g = (k: EnemyKind) => score[k] ?? 0;
+  const cand: [ValField, number][] = [
+    ["armor", g("beetle") + g("queen") + g("frog") * 0.4 + 0.5],
+    ["speed", g("slime") + g("wagon")],
+    ["blast", g("bomber")],
+    ["swarm", g("ant")],
+    ["large", g("crab")],
+    ["structure", g("tower")],
+  ];
+  cand.sort((a, b) => b[1] - a[1]);
+  for (const [f] of cand) {
+    if (!allowed || allowed.includes(f)) return f;
+  }
   return "armor";
 }
 

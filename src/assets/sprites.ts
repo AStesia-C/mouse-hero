@@ -552,6 +552,321 @@ function drawPing(): HTMLCanvasElement {
   return c;
 }
 
+function drawBomber(lit = false): HTMLCanvasElement {
+  const [c, g] = canvas(84, 72);
+  g.translate(42, 36);
+  const outline = "rgba(30,14,10,0.9)";
+  g.strokeStyle = "#3a2018";
+  g.lineWidth = 2.6;
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      g.beginPath();
+      g.moveTo(4 + i * 7, 6 * side);
+      g.quadraticCurveTo(8 + i * 7, 16 * side, 2 + i * 8, 20 * side);
+      g.stroke();
+    }
+  }
+  // sac (rear, left)
+  const sac = lit ? "#fff0a0" : "#c2553a";
+  const grad = g.createRadialGradient(-10, -6, 2, -8, 0, 26);
+  grad.addColorStop(0, lit ? "#ffffff" : "#f0a070");
+  grad.addColorStop(0.6, sac);
+  grad.addColorStop(1, lit ? "#ff7a20" : "#7a2a1a");
+  g.beginPath();
+  g.ellipse(-8, 0, 24, 21, 0, 0, Math.PI * 2);
+  g.fillStyle = grad;
+  g.fill();
+  g.strokeStyle = outline;
+  g.lineWidth = 2;
+  g.stroke();
+  // veins
+  g.strokeStyle = lit ? "rgba(255,90,20,0.9)" : "rgba(90,20,10,0.55)";
+  g.lineWidth = 1.4;
+  for (const a of [-0.9, -0.3, 0.3, 0.9]) {
+    g.beginPath();
+    g.moveTo(10, 0);
+    g.quadraticCurveTo(-6, a * 14, -26, a * 16);
+    g.stroke();
+  }
+  ellipse(g, -14, -9, 6, 4, "rgba(255,240,220,0.55)");
+  // head
+  ellipse(g, 20, 0, 9, 8, "#4a2a20", outline, 1.6);
+  circle(g, 24, -3, 1.6, "#ffd080");
+  circle(g, 24, 3, 1.6, "#ffd080");
+  if (lit) {
+    g.strokeStyle = "#fff";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(-30, -14);
+    g.lineTo(-36, -22);
+    g.stroke();
+    circle(g, -37, -23, 3, "#ffe060");
+  }
+  return c;
+}
+
+function drawAnt(): HTMLCanvasElement {
+  const [c, g] = canvas(44, 34);
+  g.translate(22, 17);
+  const outline = "rgba(10,6,4,0.9)";
+  g.strokeStyle = "#1e140f";
+  g.lineWidth = 1.6;
+  for (const side of [-1, 1]) {
+    for (let i = -1; i <= 1; i++) {
+      g.beginPath();
+      g.moveTo(i * 4, 2 * side);
+      g.lineTo(i * 6 - 2, 12 * side);
+      g.stroke();
+    }
+  }
+  ellipse(g, -10, 0, 7, 5.5, "#3a2a24", outline, 1.2);
+  ellipse(g, 0, 0, 4.5, 3.6, "#4a342a", outline, 1.2);
+  ellipse(g, 9, 0, 5, 4.5, "#3a2a24", outline, 1.2);
+  g.beginPath();
+  g.moveTo(13, -2);
+  g.quadraticCurveTo(18, -6, 20, -4);
+  g.moveTo(13, 2);
+  g.quadraticCurveTo(18, 6, 20, 4);
+  g.stroke();
+  ellipse(g, -11, -2, 2.4, 1.6, "rgba(255,220,180,0.35)");
+  return c;
+}
+
+function drawCrab(): HTMLCanvasElement {
+  const [c, g] = canvas(170, 140);
+  g.translate(80, 70);
+  const outline = "rgba(40,12,8,0.9)";
+  g.strokeStyle = "#7a2a1c";
+  g.lineWidth = 5;
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4; i++) {
+      g.beginPath();
+      g.moveTo(-14 + i * 8, 24 * side);
+      g.quadraticCurveTo(-26 + i * 6, 46 * side, -40 + i * 10, 52 * side);
+      g.stroke();
+    }
+  }
+  // claws (front, +x)
+  for (const side of [-1, 1]) {
+    g.lineWidth = 7;
+    g.strokeStyle = "#9a3a24";
+    g.beginPath();
+    g.moveTo(20, 22 * side);
+    g.quadraticCurveTo(40, 40 * side, 52, 34 * side);
+    g.stroke();
+    ellipse(g, 60, 32 * side, 18, 13, "#d0603c", outline, 2);
+    g.fillStyle = "#e8805a";
+    g.beginPath();
+    g.moveTo(66, 26 * side);
+    g.lineTo(86, 22 * side);
+    g.lineTo(70, 36 * side);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = outline;
+    g.lineWidth = 1.6;
+    g.stroke();
+    g.beginPath();
+    g.moveTo(66, 40 * side);
+    g.lineTo(84, 44 * side);
+    g.lineTo(68, 34 * side);
+    g.closePath();
+    g.fillStyle = "#c85434";
+    g.fill();
+    g.stroke();
+  }
+  // carapace
+  const grad = g.createRadialGradient(4, -10, 4, 0, 0, 44);
+  grad.addColorStop(0, "#f09a70");
+  grad.addColorStop(0.55, "#c4502f");
+  grad.addColorStop(1, "#6a2214");
+  g.beginPath();
+  g.ellipse(0, 0, 40, 34, 0, 0, Math.PI * 2);
+  g.fillStyle = grad;
+  g.fill();
+  g.strokeStyle = outline;
+  g.lineWidth = 2.4;
+  g.stroke();
+  g.strokeStyle = "rgba(255,210,180,0.35)";
+  g.lineWidth = 2;
+  g.beginPath();
+  g.ellipse(2, -4, 26, 20, 0, Math.PI * 1.1, Math.PI * 1.9);
+  g.stroke();
+  for (const [x, y] of [[-14, 10], [-4, 16], [10, 12], [-18, -6]]) circle(g, x!, y!, 2.2, "rgba(90,20,10,0.45)");
+  // eyes on stalks
+  for (const side of [-1, 1]) {
+    g.strokeStyle = outline;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(32, 8 * side);
+    g.lineTo(42, 12 * side);
+    g.stroke();
+    circle(g, 43, 12 * side, 4, "#1a1010", outline, 1);
+    circle(g, 44, 11 * side, 1.4, "#fff");
+  }
+  return c;
+}
+
+function drawTower(): HTMLCanvasElement {
+  const [c, g] = canvas(120, 150);
+  g.translate(60, 0);
+  // rock base
+  ellipse(g, 0, 128, 44, 14, "rgba(0,0,0,0.25)");
+  g.fillStyle = "#5a4a5c";
+  g.beginPath();
+  g.moveTo(-38, 128);
+  g.lineTo(-30, 104);
+  g.lineTo(-10, 96);
+  g.lineTo(18, 98);
+  g.lineTo(34, 108);
+  g.lineTo(38, 128);
+  g.closePath();
+  g.fill();
+  g.strokeStyle = "rgba(20,10,20,0.9)";
+  g.lineWidth = 2;
+  g.stroke();
+  // stalk
+  const sg = g.createLinearGradient(-12, 0, 12, 0);
+  sg.addColorStop(0, "#b8a8c8");
+  sg.addColorStop(0.5, "#e8dcf0");
+  sg.addColorStop(1, "#8a7a9a");
+  g.fillStyle = sg;
+  g.beginPath();
+  g.moveTo(-10, 100);
+  g.quadraticCurveTo(-14, 70, -8, 48);
+  g.lineTo(8, 48);
+  g.quadraticCurveTo(14, 70, 10, 100);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  // cap
+  const cg = g.createRadialGradient(-10, 22, 4, 0, 34, 52);
+  cg.addColorStop(0, "#d8c0f0");
+  cg.addColorStop(0.6, "#7a5aa0");
+  cg.addColorStop(1, "#3a2450");
+  g.fillStyle = cg;
+  g.beginPath();
+  g.moveTo(-50, 52);
+  g.quadraticCurveTo(-46, 6, 0, 4);
+  g.quadraticCurveTo(46, 6, 50, 52);
+  g.quadraticCurveTo(0, 62, -50, 52);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  for (const [x, y, r] of [[-24, 30, 6], [6, 18, 7], [26, 38, 5], [-6, 42, 4], [-34, 46, 3.5]]) {
+    circle(g, x!, y!, r!, "rgba(240,230,255,0.75)");
+  }
+  // glowing vent
+  circle(g, 0, 8, 6, "rgba(200,255,150,0.85)");
+  return c;
+}
+
+function drawQueen(cracked = false): HTMLCanvasElement {
+  const [c, g] = canvas(210, 170);
+  g.translate(100, 85);
+  const outline = "rgba(14,12,16,0.92)";
+  g.strokeStyle = "#22262e";
+  g.lineWidth = 6;
+  for (const side of [-1, 1]) {
+    for (let i = -1; i <= 2; i++) {
+      g.beginPath();
+      g.moveTo(-6 + i * 18, 10 * side);
+      g.quadraticCurveTo(-2 + i * 18, 40 * side, -16 + i * 16, 52 * side);
+      g.stroke();
+    }
+  }
+  // abdomen (rear)
+  const glow = cracked ? "#ff8a4a" : "#e25a3a";
+  ellipse(g, -40, 0, 42, 36, cracked ? "#5a3a40" : "#323a48", outline, 2.6);
+  for (let i = 0; i < 4; i++) {
+    g.strokeStyle = "rgba(160,176,196,0.25)";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.ellipse(-40, 0, 36 - i * 7, 30 - i * 6, 0, Math.PI * 0.6, Math.PI * 1.4);
+    g.stroke();
+  }
+  ellipse(g, -58, 0, 18, 16, hexToRgba(glow, cracked ? 0.9 : 0.5));
+  ellipse(g, -62, -4, 6, 4, hexToRgba("#ffe0c0", 0.7));
+  // thorax shell
+  const grad = g.createRadialGradient(18, -14, 6, 14, 0, 56);
+  grad.addColorStop(0, cracked ? "#a8b0bc" : "#9aacc4");
+  grad.addColorStop(0.55, cracked ? "#5c656f" : "#4a5670");
+  grad.addColorStop(1, "#22283a");
+  g.beginPath();
+  g.ellipse(14, 0, 50, 42, 0, 0, Math.PI * 2);
+  g.fillStyle = grad;
+  g.fill();
+  g.strokeStyle = outline;
+  g.lineWidth = 2.6;
+  g.stroke();
+  if (cracked) {
+    g.strokeStyle = "#1a1010";
+    g.lineWidth = 2.4;
+    g.beginPath();
+    g.moveTo(-10, -30);
+    g.lineTo(6, -4);
+    g.lineTo(-2, 24);
+    g.moveTo(10, -26);
+    g.lineTo(26, -2);
+    g.stroke();
+    g.strokeStyle = hexToRgba("#ff8a4a", 0.85);
+    g.lineWidth = 1.4;
+    g.beginPath();
+    g.moveTo(-10, -30);
+    g.lineTo(6, -4);
+    g.stroke();
+  }
+  // crown spikes
+  g.fillStyle = "#c4a35a";
+  for (const a of [-0.9, -0.45, 0, 0.45, 0.9]) {
+    const bx = 14 + Math.cos(a) * 40;
+    const by = Math.sin(a) * 34;
+    g.beginPath();
+    g.moveTo(bx - 4, by - 4);
+    g.lineTo(bx + Math.cos(a) * 18, by + Math.sin(a) * 16);
+    g.lineTo(bx + 4, by + 4);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = outline;
+    g.lineWidth = 1.4;
+    g.stroke();
+  }
+  // head + mandibles
+  ellipse(g, 66, 0, 16, 14, "#262b36", outline, 2);
+  g.strokeStyle = outline;
+  g.lineWidth = 4;
+  g.beginPath();
+  g.moveTo(76, -8);
+  g.quadraticCurveTo(94, -16, 98, -4);
+  g.moveTo(76, 8);
+  g.quadraticCurveTo(94, 16, 98, 4);
+  g.stroke();
+  circle(g, 72, -5, 2.6, "#ffcf60");
+  circle(g, 72, 5, 2.6, "#ffcf60");
+  return c;
+}
+
+function drawScorch(): HTMLCanvasElement {
+  const [c, g] = canvas(128, 128);
+  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, "rgba(20,10,6,0.75)");
+  grad.addColorStop(0.6, "rgba(40,20,10,0.35)");
+  grad.addColorStop(1, "rgba(40,20,10,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  return c;
+}
+
+function drawSpore(): HTMLCanvasElement {
+  const [c, g] = canvas(32, 32);
+  const grad = g.createRadialGradient(13, 12, 1, 16, 16, 15);
+  grad.addColorStop(0, "#f8f0ff");
+  grad.addColorStop(0.5, "#b890e0");
+  grad.addColorStop(1, "rgba(120,80,170,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 32, 32);
+  return c;
+}
+
 export function generateTextures(scene: Phaser.Scene): void {
   for (const role of ["sword", "shield", "net", "record"] as const) {
     add(scene, MOUSE_KEY[role], drawMouse(role, false));
@@ -576,6 +891,15 @@ export function generateTextures(scene: Phaser.Scene): void {
   add(scene, ASSETS.ground, drawGround());
   add(scene, ASSETS.road, drawRoad());
   add(scene, ASSETS.markPing, drawPing());
+  add(scene, ASSETS.enemyBomber, drawBomber(false));
+  add(scene, ASSETS.enemyBomberLit, drawBomber(true));
+  add(scene, ASSETS.enemyAnt, drawAnt());
+  add(scene, ASSETS.enemyCrab, drawCrab());
+  add(scene, ASSETS.enemyTower, drawTower());
+  add(scene, ASSETS.enemyQueen, drawQueen(false));
+  add(scene, ASSETS.enemyQueenCrack, drawQueen(true));
+  add(scene, ASSETS.scorch, drawScorch());
+  add(scene, ASSETS.spore, drawSpore());
 }
 
 const MOUSE_KEY: Record<MouseRole, string> = {

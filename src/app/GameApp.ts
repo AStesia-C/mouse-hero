@@ -2,7 +2,25 @@ import Phaser from "phaser";
 import { BattleScene } from "../view/BattleScene";
 import { BattleSim, type DeployGroup } from "../sim/battle";
 import { STAGES, getStage } from "../sim/stages";
-import { stockTemplate, allStock } from "../sim/templates";
+
+function debugSword(field?: string): Template {
+  const t = referenceFlankSword();
+  if (!field) return stockTemplate("sword");
+  const extra: Record<string, Partial<Template["weights"]>> = {
+    armor: {},
+    blast: { kite: 1.3 },
+    swarm: { phalanx: 1.3, cohesion: 0.9 },
+    large: { surround: 1.3, kite: 0.3 },
+    structure: { siege: 1.3 },
+    mixed: { kite: 0.8, phalanx: 0.8, surround: 0.8, siege: 0.8, danger: 0.9, preSpread: 0.9 },
+  };
+  return { ...t, name: `参照·${field}`, weights: { ...t.weights, ...(extra[field] ?? {}) } };
+}
+
+function nodeExists(id: string): boolean {
+  return STAGES.some((s) => s.id === id);
+}
+import { stockTemplate, allStock, referenceFlankSword } from "../sim/templates";
 import { stacksFromBattle } from "../sim/samples";
 import { generateCandidates, evaluateCandidates, type TrainConfig } from "../sim/training";
 import { buildReport, type ReportCard } from "../sim/report";
@@ -20,8 +38,14 @@ import {
   newCampaign,
   openStages,
   saveToSlot,
+  loadCampaign,
+  saveCampaign,
+  hasSave,
+  clearSave,
+  recordResult,
   type Campaign,
 } from "./state";
+import { campaignMap, defaultNode, nodeDetail } from "./mapView";
 import type { WorkerDone, WorkerError, WorkerProgress, WorkerTrainRequest } from "../workers/trainWorker";
 
 type Screen =
@@ -39,7 +63,8 @@ export class GameApp {
   private readonly ui: HTMLElement;
   private readonly game: Phaser.Game;
   private scene: BattleScene | null = null;
-  private campaign: Campaign = newCampaign();
+  private campaign: Campaign = loadCampaign() ?? newCampaign();
+  private selectedNode = "";
   private screen: Screen = "title";
   private logLines: string[] = [];
   private awaitingNet = false;
@@ -99,6 +124,7 @@ export class GameApp {
     };
     tryGo();
     window.addEventListener("keydown", (e) => this.onKey(e));
+    if (new URLSearchParams(window.location.search).has("debug")) this.exposeDebug();
   }
 
   private showTitle(): void {
@@ -110,9 +136,28 @@ export class GameApp {
         el("h1", { text: "鼠鼠勇者" }),
         el("p", { class: "tag", text: "它们很小。它们很多。它们可以学会。" }),
       );
-      const start = el("button", { class: "btn hit" }, "开始计划");
-      start.addEventListener("click", () => this.showBrief(0));
-      return el("div", { class: "overlay" }, brand, start);
+      const saved = hasSave() && this.campaign.flags.firstBattleDone;
+      const start = el("button", { class: "btn hit" }, saved ? "继续计划" : "开始计划");
+      start.addEventListener("click", () => {
+        if (saved) {
+          this.baseTab = this.campaign.flags.firstTrainDone ? "workshop" : "furnace";
+          if (!this.campaign.flags.firstTrainDone) this.primeTutorialTrain();
+          this.showBase();
+        } else this.showBrief(0);
+      });
+      const row = el("div", { class: "row hit", style: "gap:10px;justify-content:center" }, start);
+      if (saved) {
+        const fresh = el("button", { class: "btn ghost small hit" }, "重新开始");
+        fresh.addEventListener("click", () => {
+          if (!window.confirm("清空当前存档，从第一场重新开始？")) return;
+          clearSave();
+          this.campaign = newCampaign();
+          this.deployPicks = [];
+          this.showBrief(0);
+        });
+        row.append(fresh);
+      }
+      return el("div", { class: "overlay" }, brand, row);
     });
   }
 
@@ -322,7 +367,12 @@ export class GameApp {
 
   private onBattleEvent(ev: BattleEvent): void {
     this.log(ev.text);
-    if (ev.kind === "shellCrack") this.coach = "侧后的壳裂了。这就是训练要找的裂缝。";
+    if (ev.kind === "shellCrack") this.coach = ev.text.includes("巨钳") ? "被围住的巨钳转不过身。围，比挤更管用。" : "侧后的壳裂了。这就是训练要找的裂缝。";
+    else if (ev.kind === "blast" && ev.text.includes("带走")) this.coach = "爆炸只奖励挤在一起的批次。带爆炸样本回炉，它们会学会咬一口就退。";
+    else if (ev.kind === "sweep" && ev.text.includes("排队")) this.coach = "钳子只扫正前方。围成一圈的批次，会比排队的活得久。";
+    else if (ev.kind === "spore") this.coach = "孢子弹专挑最密的地方。只追活物的潮水不会主动去拆塔。";
+    else if (ev.kind === "rare") this.coach = "稀有变种只有活捉才算数。网鼠和留手的批次在这里值钱。";
+    else if (ev.kind === "summon") this.coach = "母后在补护卫。别让潮水全被护卫拖住。";
     else if (ev.text.includes("正面几乎咬不动") && this.campaign.flags.firstBattleDone === false) {
       this.coach = "正面没有出路。把这些失败记录带回去——它们比胜利更有用。";
     }
@@ -347,6 +397,16 @@ export class GameApp {
     this.campaign.biomass += st.biomassLoot;
     const first = stage.tutorialLoss && !this.campaign.flags.firstBattleDone;
     if (first) this.campaign.flags.firstBattleDone = true;
+    if (stage.id === "iron-hill-rematch" && sim.outcome === "victory") this.campaign.flags.rematchDone = true;
+    const reward = recordResult(this.campaign, stage.id, sim.outcome === "victory");
+    this.persist();
+    const extraStats: HTMLElement[] = [];
+    if (st.blastDeaths) extraStats.push(stat("被炸飞", fmt(st.blastDeaths)));
+    if (st.sweepDeaths) extraStats.push(stat("被扫倒", fmt(st.sweepDeaths)));
+    if (st.swarmDeaths) extraStats.push(stat("被分食", fmt(st.swarmDeaths)));
+    if (st.poisonDeaths) extraStats.push(stat("毒雾倒下", fmt(st.poisonDeaths)));
+    if (st.structuresTotal) extraStats.push(stat("拆塔", `${st.structuresDestroyed} / ${st.structuresTotal}`));
+    if (st.rareSeen) extraStats.push(stat("稀有活捉", `${st.rareCaptured} / ${st.rareSeen}`));
 
     const title =
       sim.outcome === "victory" ? "战报 · 胜利" :
@@ -374,7 +434,9 @@ export class GameApp {
           stat("正面啃击", fmt(st.frontHits)),
           stat("侧后破口", fmt(st.rearHits)),
           stat("用时", `${st.time.toFixed(0)} 秒`),
+          ...extraStats,
         ),
+        reward ? el("p", { class: "note reward", text: `首次通关：奶酪 +${reward.cheese}，生物质 +${reward.biomass}（${reward.note}）。` }) : null,
         el("p", { class: "note", text: `入库：${incoming.map((s) => `${s.label} ×${s.count}`).join("，") || "无"}。奶酪 +${st.cheeseLoot}，生物质 +${st.biomassLoot}。` }),
         this.compareLine(sim, stage, deploy),
         el("div", { class: "row" }, this.btn(first ? "回炉，用失败训练它们" : "返回基地", () => {
@@ -383,11 +445,9 @@ export class GameApp {
             this.primeTutorialTrain();
             this.showBase();
           } else {
-            if (stage.id === "iron-hill-rematch" && sim.outcome === "victory") {
-              this.campaign.flags.rematchDone = true;
-              openStages(this.campaign);
-            }
+            openStages(this.campaign);
             this.baseTab = "samples";
+            this.selectedNode = "";
             this.showBase();
           }
         })),
@@ -423,7 +483,28 @@ export class GameApp {
         ? "车队在路口被截停。预判比追尾更管用。"
         : "车已经跑出道路。下一炉可以把网放到它们前面。";
     }
-    return sim.outcome === "victory" ? "前哨清空。把新的样本分拣入库。" : "潮水散尽。至少数据还在。";
+    const s = sim.stats;
+    const win = sim.outcome === "victory";
+    if (stage.mode === "siege") {
+      return win
+        ? `${s.structuresTotal} 座哨塔全倒，孢子雨里倒下 ${s.poisonDeaths} 只。`
+        : `拆掉 ${s.structuresDestroyed} / ${s.structuresTotal} 座塔。孢子雨里倒下 ${s.poisonDeaths} 只——潮水多半在追着活物跑。`;
+    }
+    if (stage.mode === "boss") {
+      return win
+        ? `母后倒下了。用时 ${s.time.toFixed(0)} 秒，被踩飞、扫倒 ${s.sweepDeaths} 只。巢穴第一次安静下来。`
+        : `母后还站着。被踩飞、扫倒 ${s.sweepDeaths} 只。看看它们是不是总在她转身时被逮住。`;
+    }
+    if (s.blastDeaths > s.miceStart * 0.3) {
+      return `${win ? "赢了，但" : ""}爆炸带走了 ${s.blastDeaths} 只。引信亮起时，潮水还挤在一起。`;
+    }
+    if (s.sweepDeaths > s.miceStart * 0.3) {
+      return `${win ? "赢了，但" : ""}钳子扫倒了 ${s.sweepDeaths} 只。它们在钳子前排队。`;
+    }
+    if (s.swarmDeaths > s.miceStart * 0.15) {
+      return `${win ? "清掉了蚁群，但" : ""}落单被分食的有 ${s.swarmDeaths} 只。`;
+    }
+    return win ? "前哨清空。把新的样本分拣入库。" : "潮水散尽。至少数据还在。";
   }
 
   private primeTutorialTrain(): void {
@@ -437,10 +518,50 @@ export class GameApp {
     };
   }
 
+  /** Preview / QA hooks, only with ?debug in the URL. */
+  private exposeDebug(): void {
+    const w = window as Window & { __mhDebug?: Record<string, unknown> };
+    w.__mhDebug = {
+      unlockAll: () => {
+        this.campaign.flags.firstBattleDone = true;
+        this.campaign.flags.firstTrainDone = true;
+        this.campaign.flags.rematchDone = true;
+        this.campaign.cleared = ["iron-hill-rematch", "catch-pasture", "west-road", "dusk-mix", "bomb-greenhouse", "ant-pass"];
+        this.campaign.played = ["iron-hill", ...this.campaign.cleared];
+        this.campaign.cheese = 400;
+        openStages(this.campaign);
+      },
+      base: (tab: typeof this.baseTab, node?: string) => {
+        this.baseTab = tab;
+        if (node) this.selectedNode = node;
+        this.showBase();
+      },
+      stage: (id: string, field?: string) => {
+        const sw = debugSword(field);
+        const total = getStage(id).suggestedTotal;
+        const deploy: DeployGroup[] = [
+          { template: sw, count: Math.round(total * 0.65) },
+          { template: stockTemplate("shield"), count: Math.round(total * 0.18) },
+          { template: stockTemplate("net"), count: Math.round(total * 0.1) },
+          { template: stockTemplate("record"), count: Math.round(total * 0.07) },
+        ];
+        this.startStage(getStage(id), deploy, true, false);
+      },
+      speed: (k: number) => {
+        if (this.scene) (this.scene as unknown as { stepDt: number }).stepDt = (1 / 30) * k;
+      },
+    };
+  }
+
+  private persist(): void {
+    saveCampaign(this.campaign);
+  }
+
   private showBase(): void {
     this.screen = "base";
     this.ambientField();
     openStages(this.campaign);
+    this.persist();
     this.render(() => {
       const nav = el("nav", { class: "nav" },
         this.navBtn("samples", "样本库"),
@@ -953,25 +1074,18 @@ export class GameApp {
     const over = total > MAX_MICE;
     box.append(el("p", { text: `合计 ${total} 只 · 消耗奶酪 ${cost}（现有 ${c.cheese}）${over ? "　超出上限，请减员。" : ""}` }));
 
-    box.append(el("h3", { style: "font-size:18px;margin-top:12px", text: "选择关卡" }));
-    const grid = el("div", { class: "stage-grid" });
-    for (const st of STAGES) {
-      if (st.id === "preview-armor") continue;
-      const open = c.unlocked.includes(st.id);
-      const card = el("button", { class: `list-item stage-card hit${open ? "" : " locked"}` },
-        el("div", { class: "mode", text: MODE_LABEL[st.mode] }),
-        el("h3", { text: st.name }),
-        el("div", { class: "meta", text: open ? st.blurb : "尚未解锁。先完成训练后再战。" }),
-      ) as HTMLButtonElement;
-      card.disabled = !open || over || total <= 0 || c.cheese < cost;
-      card.addEventListener("click", () => {
-        if (card.disabled) return;
-        this.campaign.cheese -= cost;
-        this.startStage(st, this.deployFromPicks(false), false, true);
-      });
-      grid.append(card);
-    }
-    box.append(grid);
+    box.append(el("h3", { style: "font-size:18px;margin-top:12px", text: "战役地图" }));
+    if (!this.selectedNode || !nodeExists(this.selectedNode)) this.selectedNode = defaultNode(c);
+    box.append(campaignMap(c, { selected: this.selectedNode, onSelect: (id) => { this.selectedNode = id; this.showBase(); } }));
+    const det = nodeDetail(c, this.selectedNode);
+    box.append(det.el);
+    const go = this.btn(det.open ? `出征 · ${det.stage.name}（奶酪 ${cost}）` : "尚未解锁", () => {
+      if (!det.open || over || total <= 0 || c.cheese < cost) return;
+      this.campaign.cheese -= cost;
+      this.startStage(det.stage, this.deployFromPicks(false), false, true);
+    });
+    (go as HTMLButtonElement).disabled = !det.open || over || total <= 0 || c.cheese < cost;
+    box.append(el("div", { class: "row" }, go));
     return box;
   }
 
@@ -1088,6 +1202,12 @@ export class GameApp {
   private objectiveSub(sim: BattleSim, stage: StageDef): string {
     if (stage.mode === "capture") return `活体 ${sim.stats.captured} / ${stage.captureGoal ?? 5}`;
     if (stage.mode === "convoy") return `逃逸 ${sim.stats.escaped}`;
+    if (stage.mode === "siege") return `哨塔 ${sim.stats.structuresDestroyed} / ${sim.stats.structuresTotal} · ${sim.stats.time.toFixed(0)} / ${stage.timeLimit} 秒`;
+    if (stage.mode === "boss") {
+      const q = sim.enemies.find((e) => e.boss);
+      const hp = q ? Math.max(0, Math.round((q.hp / q.maxHp) * 100)) : 0;
+      return `母后 ${hp}%${q?.cracked ? " · 后背裂开" : ""} · ${sim.stats.time.toFixed(0)} / ${stage.timeLimit} 秒`;
+    }
     return `用时 ${sim.stats.time.toFixed(0)} / ${stage.timeLimit} 秒`;
   }
 

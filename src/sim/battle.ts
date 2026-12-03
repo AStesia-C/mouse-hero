@@ -16,6 +16,8 @@ import type {
   TraitVec,
 } from "./types";
 import { copyTraits, copyWeights, fitness } from "./traits";
+import { Terrain } from "./terrain";
+import { ENEMY_LABEL } from "./types";
 
 export interface DeployGroup {
   template: Template;
@@ -60,6 +62,16 @@ export interface SimMouse {
   attacking: number;
   adapt: TraitVec;
   weights: BoidWeights;
+  /** Ring slot angle for surrounding large targets. */
+  slot: number;
+  /** 0..1 stable per-mouse hash, used for stream splits. */
+  hash: number;
+  kiteT: number;
+  pauseT: number;
+  /** Terrain code under the mouse (0 none, 1 rock, 2 water, 3 high, 4 bramble). */
+  ground: number;
+  /** Affix ids carried from the template (runtime effects live in the sim). */
+  aff: readonly string[];
 }
 
 export interface SimEnemy {
@@ -98,11 +110,24 @@ export interface SimEnemy {
   rearBonus: number;
   pathY: number;
   hop: number;
+  rare: boolean;
+  /** Bomber fuse seconds; <0 when not lit. */
+  fuse: number;
+  structure: boolean;
+  boss: boolean;
+  summonCd: number;
+  stompCd: number;
+  sealT: number;
+  lock: number;
+  think: number;
+  ground: number;
+  /** Decaying count of recent hits; big bodies only fit so many teeth. */
+  hitLoad: number;
 }
 
 export interface SimHazard {
   id: number;
-  kind: "poison" | "net";
+  kind: "poison" | "net" | "spore";
   x: number;
   y: number;
   r: number;
@@ -110,9 +135,21 @@ export interface SimHazard {
   maxTtl: number;
   strength: number;
   owner: number;
+  ox?: number;
+  oy?: number;
 }
 
 const NB_CAP = 16;
+const BIG_CAP = 256;
+const STEER_TMP = { x: 0, y: 0 };
+
+function hash01(n: number): number {
+  let h = (n * 2654435761) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 2246822519) >>> 0;
+  h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
 const SEEK_TMP = { x: 0, y: 0 };
 
 export class BattleSim {
@@ -142,6 +179,10 @@ export class BattleSim {
   private readonly rng: Rng;
   private readonly mouseHash: SpatialHash;
   private readonly nb = new Array<number>(NB_CAP);
+  private readonly nbBig = new Array<number>(BIG_CAP);
+  readonly terrain: Terrain;
+  private fusing: SimEnemy[] = [];
+  private antsAlive = 0;
   private nextHazard = 1;
   private eventCd: Record<string, number> = {};
   private recent: BattleEvent[] = [];
@@ -156,11 +197,20 @@ export class BattleSim {
     this.mouseHash = new SpatialHash(48, 1024);
     this.stats = emptyStats();
     this.ambient = !!config.ambient;
+    this.terrain = new Terrain(this.width, this.height, config.stage.terrain ?? []);
     this.spawn(config);
     this.stats.miceStart = this.miceStart;
     this.stats.miceAlive = this.miceStart;
     this.stats.enemiesStart = this.enemies.length;
     this.stats.enemiesAlive = this.enemies.length;
+    this.stats.structuresTotal = this.enemies.filter((e) => e.structure).length;
+    for (const e of this.enemies) {
+      if (e.rare) {
+        this.stats.rareSeen++;
+        const name = ENEMY_DEFS[e.kind].rareName ?? "稀有变种";
+        this.alert("rare-" + e.id, `侦测到稀有变种：${name}。活捉才算数`, 0, e.x, e.y, "rare");
+      }
+    }
   }
 
   canCommand(kind: CommandKind): boolean {
@@ -335,6 +385,12 @@ export class BattleSim {
           attacking: 0,
           adapt: copyTraits(g.template.adapt),
           weights: copyWeights(g.template.weights),
+          slot: hash01(spawned * 7 + 3) * Math.PI * 2,
+          hash: hash01(spawned * 13 + 11),
+          kiteT: 0,
+          pauseT: 0,
+          ground: 0,
+          aff: g.template.mutations.map((x) => x.id),
         };
         // Mutation tweaks already baked into weights/adapt of the template.
         this.mice.push(m);
@@ -344,13 +400,12 @@ export class BattleSim {
     }
     this.miceStart = spawned;
     this.layoutSpawn();
+    if (!this.terrain.empty) for (const m of this.mice) this.terrain.resolve(m, m.radius + 2);
 
     // Enemies on the eastern third. Wagons start mid-west and run east.
     const kinds = config.stage.enemies;
-    let ei = 0;
     const east = this.width * 0.62;
     for (const wave of kinds) {
-      const def = ENEMY_DEFS[wave.kind];
       const spread = wave.spread ?? 140;
       for (let i = 0; i < wave.count; i++) {
         let x: number;
@@ -358,7 +413,12 @@ export class BattleSim {
         if (wave.kind === "wagon") {
           x = this.width * 0.42 + i * 110 + this.rng.float(-20, 20);
           y = this.height * 0.5 + this.rng.float(-40, 40) + (i - wave.count / 2) * 18;
-        } else if (config.stage.mode === "capture") {
+        } else if (wave.kind === "ant") {
+          const ang = this.rng.float(0, Math.PI * 2);
+          const rr = Math.sqrt(this.rng.next()) * spread;
+          x = (wave.x ?? east) + Math.cos(ang) * rr;
+          y = (wave.y ?? this.height * 0.5) + Math.sin(ang) * rr;
+        } else if (config.stage.mode === "capture" && wave.x === undefined) {
           x = this.width * 0.55 + this.rng.float(-spread, spread);
           y = this.height * 0.5 + this.rng.float(-spread * 1.1, spread * 1.1);
         } else {
@@ -368,18 +428,31 @@ export class BattleSim {
         }
         y = clamp(y, 80, this.height - 80);
         x = clamp(x, 200, this.width - 80);
-        const e: SimEnemy = {
-          id: ei++,
-          kind: wave.kind,
+        const rare = !!wave.rare && this.rng.next() < wave.rare;
+        this.addEnemy(wave.kind, x, y, rare);
+      }
+    }
+  }
+
+  private addEnemy(kind: EnemyKind, x0: number, y0: number, rare = false): SimEnemy {
+    const def = ENEMY_DEFS[kind];
+    const pos = { x: x0, y: y0 };
+    if (!def.structure) this.terrain.resolve(pos, def.radius);
+    const x = pos.x;
+    const y = pos.y;
+    const hpMul = rare ? 1.6 : 1;
+    const e: SimEnemy = {
+          id: this.enemies.length,
+          kind,
           x,
           y,
-          vx: wave.kind === "wagon" ? 30 : 0,
+          vx: kind === "wagon" ? 30 : 0,
           vy: 0,
-          facing: wave.kind === "wagon" ? 0 : Math.PI,
-          hp: def.hp,
-          maxHp: def.hp,
-          radius: def.radius,
-          speed: def.speed,
+          facing: kind === "wagon" ? 0 : Math.PI,
+          hp: def.hp * hpMul,
+          maxHp: def.hp * hpMul,
+          radius: def.radius * (rare ? 1.12 : 1),
+          speed: def.speed * (rare ? 1.1 : 1),
           accel: def.accel,
           damage: def.damage,
           attackRange: def.attackRange,
@@ -404,10 +477,20 @@ export class BattleSim {
           rearBonus: def.rearBonus,
           pathY: y,
           hop: 0,
+          rare,
+          fuse: -1,
+          structure: !!def.structure,
+          boss: !!def.boss,
+          summonCd: 14,
+          stompCd: 9,
+          sealT: 0,
+          lock: -1,
+          think: 0,
+          ground: 0,
+          hitLoad: 0,
         };
-        this.enemies.push(e);
-      }
-    }
+    this.enemies.push(e);
+    return e;
   }
 
   private rebuildHash(): void {
@@ -426,6 +509,15 @@ export class BattleSim {
       m.flash = Math.max(0, m.flash - dt);
       m.attacking = Math.max(0, m.attacking - dt);
       m.retarget -= dt;
+      m.kiteT = Math.max(0, m.kiteT - dt);
+      m.ground = this.terrain.at(m.x, m.y);
+      if (m.ground === 4) {
+        m.hp -= 2.2 * dt;
+        if (m.hp <= 0) {
+          this.hurtMouse(m, 0.01, "bramble");
+          continue;
+        }
+      }
 
       if (this.retreat) {
         this.steerToward(m, 40, m.y, 1.2, dt);
@@ -489,6 +581,15 @@ export class BattleSim {
         fy += ay * 0.9 * w.alignment;
       }
       let cohMul = this.scatterT > 0 ? 0.15 : 1;
+      // Phalanx: close ranks when a swarm is the current problem.
+      const tgt0 = m.target >= 0 ? this.enemies[m.target] : undefined;
+      if (this.antsAlive > 0 && w.phalanx > 0.05 && tgt0 && tgt0.kind === "ant" && this.scatterT <= 0) {
+        cohMul *= 1 + w.phalanx * 2.4;
+        if (ac > 0) {
+          fx += ax * 0.6 * w.phalanx;
+          fy += ay * 0.6 * w.phalanx;
+        }
+      }
       const tgt = m.target >= 0 ? this.enemies[m.target] : undefined;
       if (tgt && m.weights.flank > 0.3 && this.isBehind(m, tgt)) cohMul *= 0.2;
       if (cc > 0) {
@@ -516,12 +617,29 @@ export class BattleSim {
         }
       }
 
+      // Lit fuses: everyone backs off a little; trained kiters a lot.
+      for (const b of this.fusing) {
+        const blastR = b.rare ? 110 : 84;
+        const d = dist(m.x, m.y, b.x, b.y);
+        const fleeR = blastR + 40;
+        if (d < fleeR && d > 0.1) {
+          const k = 320 * (0.25 + w.kite * 1.1 + Math.max(0, m.adapt.blast) * 0.7) * ((fleeR - d) / fleeR);
+          fx += ((m.x - b.x) / d) * k;
+          fy += ((m.y - b.y) / d) * k;
+        }
+      }
+
       // Seek / flank / intercept
       const target = m.target >= 0 ? this.enemies[m.target] : undefined;
+      let seekX = 1;
+      let seekY = 0;
       if (target && target.alive && !target.captured && !target.escaped) {
         const seek = this.seekPoint(m, target);
-        fx += seek.x * 210 * w.seek;
-        fy += seek.y * 210 * w.seek;
+        seekX = seek.x;
+        seekY = seek.y;
+        const back = m.kiteT > 0 ? -0.85 : 1;
+        fx += seek.x * 210 * w.seek * back;
+        fy += seek.y * 210 * w.seek * back;
 
         // Keep a little pressure off the solid body
         const dBody = dist(m.x, m.y, target.x, target.y);
@@ -542,6 +660,11 @@ export class BattleSim {
         fx += 20;
       }
 
+      if (!this.terrain.empty && this.terrain.rockSteer(m.x, m.y, m.radius, seekX, seekY, STEER_TMP)) {
+        fx += STEER_TMP.x;
+        fy += STEER_TMP.y;
+      }
+
       // Soft bounds
       if (m.x < 40) fx += 80;
       if (m.x > this.width - 40) fx -= 80;
@@ -552,7 +675,8 @@ export class BattleSim {
       m.vx += fx * dt;
       m.vy += fy * dt;
       const spd = Math.hypot(m.vx, m.vy);
-      const maxS = m.speed * (this.scatterT > 0 ? 1.12 : 1);
+      const groundMul = m.ground === 2 ? 0.55 : m.ground === 4 ? 0.72 : 1;
+      const maxS = m.speed * (this.scatterT > 0 ? 1.12 : 1) * groundMul;
       if (spd > maxS) {
         const s = maxS / spd;
         m.vx *= s;
@@ -606,6 +730,17 @@ export class BattleSim {
         tx = e.x + dx * ahead + qx * m.wing * (18 + (m.id % 5) * 8);
         ty = e.y + dy * ahead + qy * m.wing * (18 + (m.id % 5) * 8);
       }
+    } else if (e.kind === "bomber" && w.kite > 0.3 && (e.fuse >= 0 || (e.hp < e.maxHp * 0.62 && m.hash > 0.3))) {
+      // Kiters hold a ring outside the blast while a few finish it.
+      const away = Math.hypot(rx, ry) || 1;
+      const ringR = e.fuse >= 0 ? 130 : 96;
+      tx = e.x + (rx / away) * ringR;
+      ty = e.y + (ry / away) * ringR;
+    } else if (e.structure) {
+      // Towers have no face: spread around the base.
+      const a = m.slot;
+      tx = e.x + Math.cos(a) * (e.radius + 4);
+      ty = e.y + Math.sin(a) * (e.radius + 4);
     } else if (m.role === "record") {
       tx = e.x - fx * 90 - 30;
       ty = e.y + m.wing * 40;
@@ -618,9 +753,31 @@ export class BattleSim {
       // Target assignment already sends each wing to its half of the line,
       // so the two rivers stay visible without a full-column detour.
       const flank = w.flank + w.weakspot * 0.45;
-      const rearHitX = e.x - fx * (e.radius + m.radius - 1);
-      const rearHitY = e.y - fy * (e.radius + m.radius - 1);
-      if (flank > 0.22 && (e.kind === "beetle" || w.weakspot > 0.35)) {
+      let rearHitX = e.x - fx * (e.radius + m.radius - 1);
+      let rearHitY = e.y - fy * (e.radius + m.radius - 1);
+      if (e.radius > 40) {
+        // Big backs: fan out across the whole rear arc instead of one point.
+        const a = e.facing + Math.PI + ((m.slot / Math.PI) - 1) * 0.95;
+        const rr = e.radius + m.radius + m.hash * 18;
+        rearHitX = e.x + Math.cos(a) * rr;
+        rearHitY = e.y + Math.sin(a) * rr;
+      }
+      const armored = e.kind === "beetle" || e.kind === "queen";
+      const ring = w.surround + Math.max(0, m.adapt.large) * 0.3;
+      if (e.traits.large > 0.5 && ring > 0.28 && !(armored && flank > ring + 0.15)) {
+        // Take an even ring slot; the sweep only reaches the front arc.
+        const a = e.facing + Math.PI * 0.35 + (m.slot / (Math.PI * 2)) * Math.PI * 1.3;
+        const rr = e.radius + m.radius + 2;
+        const d0 = Math.hypot(rx, ry);
+        if (d0 > rr + 70) {
+          // approach wide so the ring forms instead of a face pile
+          tx = e.x + Math.cos(a) * (rr + 50);
+          ty = e.y + Math.sin(a) * (rr + 50);
+        } else {
+          tx = e.x + Math.cos(a) * rr;
+          ty = e.y + Math.sin(a) * rr;
+        }
+      } else if (flank > 0.22 && (armored || w.weakspot > 0.35)) {
         const sideClear = e.radius + 52 + Math.min(36, flank * 16);
         const onSide = sideNow * m.wing > e.radius * 0.3;
         const behind = along < -e.radius * 0.05;
@@ -670,7 +827,7 @@ export class BattleSim {
     if (d <= m.attackRange + e.radius && m.cd <= 0) {
       if (
         m.role === "sword" &&
-        e.kind === "beetle" &&
+        (e.kind === "beetle" || e.kind === "queen") &&
         !e.cracked &&
         m.weights.flank + m.weights.weakspot > 0.4 &&
         this.attackAngle(m, e) < e.frontCone * 0.9
@@ -686,9 +843,16 @@ export class BattleSim {
     m.cd = m.attackCd;
     m.attacking = 0.18;
     const ang = this.attackAngle(m, e);
-    const mul = this.angleMultiplier(e, ang, this.crackSkill(m));
+    const mul = e.structure
+      ? 0.35 + 0.65 * clamp(m.adapt.structure + m.weights.siege * 0.5, 0, 1)
+      : this.angleMultiplier(e, ang, this.crackSkill(m));
     const fit = fitness(m.adapt, e.traits);
     let dmg = m.damage * mul * (1 + 0.55 * fit);
+    if (m.ground === 3) dmg *= 1.25;
+    if (e.ground === 3) dmg *= 0.85;
+    if ((e.traits.blast > 0.5 || e.traits.large > 0.5) && m.weights.kite > 0.12) {
+      m.kiteT = 0.18 + m.weights.kite * 0.42;
+    }
     if (e.marked > 0.2) dmg *= 1 + e.marked * 0.25;
     if (m.weights.capture > 0.4 && e.hp < e.maxHp * 0.38) {
       dmg *= 0.35; // hold the blade for a live capture
@@ -696,15 +860,32 @@ export class BattleSim {
     // weird mutation: fear of shells
     if (m.adapt.armor < 0 && e.traits.armor > 0.5) dmg *= 0.4;
 
+    if (e.fuse >= 0) return; // a lit bomber is past caring
+    if (e.traits.large > 0.5) {
+      const slots = ((Math.PI * 2 * (e.radius + 8)) / 11) * 1.5;
+      e.hitLoad += 1;
+      if (e.hitLoad > slots) dmg *= slots / e.hitLoad;
+    }
     e.hp -= dmg;
-    if (e.kind === "beetle" && ang > Math.PI - e.rearCone) {
+    if (e.kind === "bomber" && e.hp < e.maxHp * 0.45) {
+      this.lightFuse(e);
+      return;
+    }
+    const shelled = e.kind === "beetle" || e.kind === "queen";
+    if (shelled && ang > Math.PI - e.rearCone) {
       this.stats.rearHits++;
       e.crack += dmg * 0.65;
-      if (!e.cracked && e.crack > e.maxHp * 0.18 && this.crackSkill(m) > 0.28) {
+      const need = e.kind === "queen" ? 0.09 : 0.18;
+      if (!e.cracked && e.crack > e.maxHp * need && this.crackSkill(m) > 0.28) {
         e.cracked = true;
-        e.stun = 0.7;
+        e.stun = e.kind === "queen" ? 1.2 : 0.7;
         e.frontArmor = Math.min(1, e.frontArmor + 0.45);
-        this.alert("crack", "侧后甲壳裂开了！", 2.4, e.x, e.y, "shellCrack");
+        if (e.kind === "queen") {
+          e.sealT = 8;
+          this.alert("qcrack", "母后后背裂开了！趁它封上之前", 2.4, e.x, e.y, "shellCrack");
+        } else {
+          this.alert("crack", "侧后甲壳裂开了！", 2.4, e.x, e.y, "shellCrack");
+        }
       } else if (!this.headless && this.stats.rearHits === 8) {
         this.alert("flank", "它们绕到后面去了", 8, e.x, e.y);
       }
@@ -736,9 +917,11 @@ export class BattleSim {
       owner: m.id,
     });
     e.netSlow = Math.max(e.netSlow, 0.55 + m.weights.intercept * 0.25);
-    const canCapture = this.stage.mode === "capture" || m.weights.capture > 0.45;
+    const canCapture =
+      !e.structure && !e.boss && (this.stage.mode === "capture" || m.weights.capture > 0.45 || (e.rare && m.weights.capture > 0.2));
     if (canCapture) {
-      e.captureProg += 0.1 + m.weights.capture * 0.16 + (e.hp < e.maxHp * 0.7 ? 0.1 : 0);
+      const sizeMul = (e.traits.large > 0.5 ? 0.35 : 1) * (e.maxHp > 300 && e.hp > e.maxHp * 0.7 ? 0.35 : 1);
+      e.captureProg += (0.1 + m.weights.capture * 0.16 + (e.hp < e.maxHp * 0.7 ? 0.1 : 0)) * sizeMul;
       if (e.hp < e.maxHp * 0.55 && m.weights.capture > 0.4) e.captureProg += 0.08;
     }
     this.stats.netsLanded++;
@@ -756,6 +939,10 @@ export class BattleSim {
   }
 
   private angleMultiplier(e: SimEnemy, ang: number, skill = 0): number {
+    if (e.cracked && e.boss) {
+      if (ang < e.frontCone) return ENEMY_DEFS.queen.frontArmor + 0.05;
+      return 0.9 + skill * 0.3;
+    }
     if (e.cracked) {
       if (ang < e.frontCone) return Math.max(0.5, e.frontArmor + skill * 0.2);
       return 1.25 + skill * 0.35;
@@ -781,7 +968,15 @@ export class BattleSim {
   }
 
   private updateEnemies(dt: number): void {
+    this.fusing.length = 0;
+    this.antsAlive = 0;
     for (const e of this.enemies) {
+      if (!e.alive || e.captured || e.escaped) continue;
+      if (e.fuse >= 0) this.fusing.push(e);
+      if (e.kind === "ant") this.antsAlive++;
+    }
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i]!;
       if (!e.alive || e.captured || e.escaped) continue;
       e.cd = Math.max(0, e.cd - dt);
       e.stun = Math.max(0, e.stun - dt);
@@ -789,28 +984,54 @@ export class BattleSim {
       e.marked = Math.max(0, e.marked - dt * 0.05);
       e.poisonCd = Math.max(0, e.poisonCd - dt);
       e.hop = Math.max(0, e.hop - dt);
+      if (e.hitLoad > 0) e.hitLoad *= Math.exp(-dt / 0.5);
 
       const slow = e.netSlow > 0 ? Math.max(0.28, 1 - e.netSlow) : 1;
       const maxS = e.speed * slow * (e.stun > 0 ? 0.15 : 1);
 
-      if (e.kind === "wagon") {
-        this.updateWagon(e, dt, maxS);
-      } else if (e.kind === "slime") {
-        this.updateSlime(e, dt, maxS);
-      } else if (e.kind === "frog") {
-        this.updateFrog(e, dt, maxS);
-      } else {
-        this.updateBeetle(e, dt, maxS);
+      e.ground = this.terrain.at(e.x, e.y);
+      const wet = e.ground === 2 ? (e.kind === "slime" ? 1.3 : 0.7) : 1;
+      const ms = maxS * wet;
+
+      switch (e.kind) {
+        case "wagon":
+          this.updateWagon(e, dt, ms);
+          break;
+        case "slime":
+          this.updateSlime(e, dt, ms);
+          break;
+        case "frog":
+          this.updateFrog(e, dt, ms);
+          break;
+        case "bomber":
+          this.updateBomber(e, dt, ms);
+          break;
+        case "ant":
+          this.updateAnt(e, dt, ms);
+          break;
+        case "crab":
+          this.updateCrab(e, dt, ms);
+          break;
+        case "tower":
+          this.updateTower(e, dt);
+          break;
+        case "queen":
+          this.updateQueen(e, dt, ms);
+          break;
+        default:
+          this.updateBeetle(e, dt, ms);
       }
+      if (!e.alive) continue;
 
       // Bite nearby mice in front
-      if (e.cd <= 0 && e.stun <= 0) {
+      if (e.cd <= 0 && e.stun <= 0 && e.fuse < 0 && e.kind !== "crab" && e.kind !== "tower") {
         this.tryBite(e);
       }
 
       // Bounds
       e.x = clamp(e.x, 30, this.width - 20);
       e.y = clamp(e.y, 50, this.height - 50);
+      if (!e.structure && !this.terrain.empty) this.terrain.resolve(e, e.radius * 0.8);
       if (e.vx * e.vx + e.vy * e.vy > 4) {
         e.facing = wrapAngle(e.facing);
       }
@@ -822,6 +1043,13 @@ export class BattleSim {
     let desired = e.facing;
     if (c) desired = Math.atan2(c.y - e.y, c.x - e.x);
     const diff = angleDiff(desired, e.facing);
+    // Protect the rear: when more teeth are behind than in front, turn harder.
+    e.think -= dt;
+    if (e.think <= 0) {
+      e.think = 0.35;
+      const [front, back] = this.frontBack(e, e.radius + 40);
+      e.turnRate = ENEMY_DEFS[e.kind].turnRate * (back > front + 3 ? 1.45 : 1);
+    }
     const turn = clamp(diff, -e.turnRate * dt, e.turnRate * dt);
     e.facing = wrapAngle(e.facing + turn);
     const go = Math.cos(Math.abs(diff)) > 0.2 && e.stun <= 0;
@@ -844,6 +1072,11 @@ export class BattleSim {
       // flee east
       ax += 1.6;
       ay += (this.height * 0.5 - e.y) * 0.002;
+    } else if (c && e.hp < e.maxHp * 0.4) {
+      // wounded: run from the crowd
+      const d = dist(e.x, e.y, c.x, c.y) + 1;
+      ax -= ((c.x - e.x) / d) * 2.2;
+      ay -= ((c.y - e.y) / d) * 2.2;
     } else if (c) {
       const d = dist(e.x, e.y, c.x, c.y);
       if (d < 70) {
@@ -892,6 +1125,11 @@ export class BattleSim {
         owner: e.id,
       });
       e.poisonCd = 4.6;
+      // hop away from the crowd it just gassed
+      const dd = Math.hypot(px - e.x, py - e.y) || 1;
+      e.vx -= ((px - e.x) / dd) * 120;
+      e.vy -= ((py - e.y) / dd) * 120;
+      e.hop = 0.9;
       this.alert("poison", "毒雾升起！扎堆的批次正在付钱", 5, px, py, "poison");
     }
     this.limitVel(e, maxS);
@@ -925,18 +1163,28 @@ export class BattleSim {
     let hit = 0;
     const range = e.attackRange + 8;
     const r2 = range * range;
-    const cap = e.kind === "beetle" ? 5 : e.kind === "frog" ? 4 : 3;
-    const cone = e.kind === "slime" ? 2.4 : e.kind === "beetle" ? 1.25 : 1.1;
+    const cap = e.kind === "queen" ? 6 : e.kind === "beetle" ? 5 : e.kind === "frog" ? 4 : e.kind === "ant" ? 1 : 3;
+    const cone = e.kind === "slime" || e.kind === "ant" ? 2.4 : e.kind === "beetle" || e.kind === "queen" ? 1.25 : 1.1;
     const fx = Math.cos(e.facing);
     const fy = Math.sin(e.facing);
-    for (const m of this.mice) {
+    const n = Math.min(BIG_CAP, this.mouseHash.query(e.x, e.y, range + 8, -1, this.nbBig));
+    for (let i = 0; i < n; i++) {
+      const m = this.mice[this.nbBig[i]!]!;
       if (!m.alive) continue;
       const d2 = dist2(m.x, m.y, e.x, e.y);
       if (d2 > r2) continue;
       const ang = Math.abs(angleDiff(Math.atan2(m.y - e.y, m.x - e.x), e.facing));
       if (ang > cone) continue;
-      this.hurtMouse(m, e, e.damage * (ang < 0.5 ? 1 : 0.75));
-      if (e.kind === "beetle") {
+      let dmg = e.damage * (ang < 0.5 ? 1 : 0.75);
+      let cause: DeathCause = "bite";
+      if (e.kind === "ant") {
+        // Isolated mice get eaten; a tight block shares the bites.
+        const nn = this.mouseHash.query(m.x, m.y, 30, m.id, this.nb);
+        dmg *= nn < 3 ? 2.6 : nn < 6 ? 1.3 : 0.6;
+        cause = "swarm";
+      }
+      this.hurtMouse(m, dmg, cause);
+      if (e.kind === "beetle" || e.kind === "queen") {
         m.vx += fx * 70;
         m.vy += fy * 70;
       }
@@ -946,40 +1194,383 @@ export class BattleSim {
     if (hit > 0) e.cd = e.attackCd;
   }
 
-  private hurtMouse(m: SimMouse, e: SimEnemy, dmg: number): void {
-    m.hp -= dmg;
+  private hurtMouse(m: SimMouse, dmg: number, cause: DeathCause): void {
+    if (!m.alive) return;
+    m.hp -= dmg * (m.ground === 3 ? 0.85 : 1);
     m.flash = 0.14;
     if (m.hp <= 0) {
       m.alive = false;
       m.hp = 0;
       this.stats.miceAlive = Math.max(0, this.stats.miceAlive - 1);
-      // Failure sample: especially informative if eaten by a beetle from the front
       this.stats.samplesFailure += 1;
-      if (e.kind === "beetle") {
-        const ang = this.attackAngle(m, e);
-        if (ang < e.frontCone) this.stats.samplesFailure += 0; // already counted
+      if (cause === "blast") this.stats.blastDeaths++;
+      else if (cause === "sweep") this.stats.sweepDeaths++;
+      else if (cause === "swarm") this.stats.swarmDeaths++;
+      else if (cause === "poison") this.stats.poisonDeaths++;
+    }
+  }
+
+  // ---------------------------------------------------------------- new foes
+
+  /** Count mice in front / behind an enemy within r. */
+  private frontBack(e: SimEnemy, r: number): [number, number] {
+    const n = Math.min(BIG_CAP, this.mouseHash.query(e.x, e.y, r, -1, this.nbBig));
+    let front = 0;
+    let back = 0;
+    for (let i = 0; i < n; i++) {
+      const m = this.mice[this.nbBig[i]!]!;
+      if (!m.alive) continue;
+      const ang = this.attackAngle(m, e);
+      if (ang < e.frontCone) front++;
+      else if (ang > Math.PI - e.rearCone) back++;
+    }
+    return [front, back];
+  }
+
+  private readonly quad = [0, 0, 0, 0];
+  /** Mice per quadrant around e: 0 front, 1 left, 2 rear, 3 right. */
+  private quadrants(e: SimEnemy, r: number): number[] {
+    const n = Math.min(BIG_CAP, this.mouseHash.query(e.x, e.y, r, -1, this.nbBig));
+    const q = this.quad;
+    q[0] = q[1] = q[2] = q[3] = 0;
+    for (let i = 0; i < n; i++) {
+      const m = this.mice[this.nbBig[i]!]!;
+      if (!m.alive) continue;
+      const a = angleDiff(Math.atan2(m.y - e.y, m.x - e.x), e.facing);
+      const idx = Math.abs(a) < Math.PI / 4 ? 0 : Math.abs(a) > (Math.PI * 3) / 4 ? 2 : a > 0 ? 1 : 3;
+      q[idx]!++;
+    }
+    return q;
+  }
+
+  private turnToward(e: SimEnemy, x: number, y: number, rate: number, dt: number): number {
+    const desired = Math.atan2(y - e.y, x - e.x);
+    const diff = angleDiff(desired, e.facing);
+    e.facing = wrapAngle(e.facing + clamp(diff, -rate * dt, rate * dt));
+    return diff;
+  }
+
+  private drive(e: SimEnemy, dt: number, maxS: number, acc: number, damp: number): void {
+    e.vx += Math.cos(e.facing) * acc * dt;
+    e.vy += Math.sin(e.facing) * acc * dt;
+    this.limitVel(e, maxS);
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    e.vx *= damp;
+    e.vy *= damp;
+  }
+
+  private lightFuse(e: SimEnemy): void {
+    if (e.fuse !== -1 || !e.alive) return;
+    e.fuse = e.rare ? 1.3 : 1.6;
+    e.hp = Math.max(1, e.hp);
+    e.vx *= 0.2;
+    e.vy *= 0.2;
+    this.alert("fuse", "爆囊虫引信点燃了！", 1.5, e.x, e.y, "alert");
+  }
+
+  private updateBomber(e: SimEnemy, dt: number, maxS: number): void {
+    if (e.fuse >= 0) {
+      e.fuse -= dt;
+      e.vx *= 0.8;
+      e.vy *= 0.8;
+      if (e.fuse <= 0) this.explode(e);
+      return;
+    }
+    // Walk toward the densest knot of mice in reach.
+    const c = this.densestMice(e.x, e.y, 340);
+    if (c) this.turnToward(e, c.x, c.y, e.turnRate, dt);
+    else this.turnToward(e, this.width * 0.3, this.height * 0.5, e.turnRate, dt);
+    this.drive(e, dt, maxS, e.accel, 0.9);
+  }
+
+  private explode(e: SimEnemy): void {
+    const R = e.rare ? 110 : 84;
+    let killed = 0;
+    const n = Math.min(BIG_CAP, this.mouseHash.query(e.x, e.y, R, -1, this.nbBig));
+    for (let i = 0; i < n; i++) {
+      const m = this.mice[this.nbBig[i]!]!;
+      if (!m.alive) continue;
+      const d = dist(m.x, m.y, e.x, e.y);
+      if (d > R) continue;
+      const k = 1 - (0.7 * d) / R;
+      const dd = d || 1;
+      m.vx += ((m.x - e.x) / dd) * 220 * k;
+      m.vy += ((m.y - e.y) / dd) * 220 * k;
+      const was = m.alive;
+      this.hurtMouse(m, 34 * k, "blast");
+      if (was && !m.alive) killed++;
+    }
+    for (const o of this.enemies) {
+      if (o === e || !o.alive || o.captured || o.escaped) continue;
+      const d = dist(o.x, o.y, e.x, e.y);
+      if (d < R + o.radius * 0.5) {
+        o.hp -= 140 * (1 - (0.4 * d) / R);
+        if (o.kind === "bomber") this.lightFuse(o);
+        else if (o.hp <= 0) this.killEnemy(o, "kill");
+      }
+    }
+    e.fuse = -9; // spent
+    this.alert("blast" + e.id, killed >= 6 ? `轰！一次带走 ${killed} 只` : "轰！", 0, e.x, e.y, "blast");
+    this.killEnemy(e, "kill");
+  }
+
+  private updateAnt(e: SimEnemy, dt: number, maxS: number): void {
+    e.think -= dt;
+    if (e.think <= 0 || e.lock < 0 || !this.mice[e.lock]?.alive) {
+      e.think = 0.45 + this.rng.float(0, 0.2);
+      e.lock = this.loneliestMouse(e.x, e.y, 280);
+    }
+    e.zig += dt * 6;
+    let tx: number;
+    let ty: number;
+    if (e.lock >= 0) {
+      const m = this.mice[e.lock]!;
+      tx = m.x;
+      ty = m.y;
+    } else {
+      tx = this.width * 0.3;
+      ty = this.height * 0.5 + Math.sin(e.zig * 0.1 + e.id) * 120;
+    }
+    this.turnToward(e, tx + Math.cos(e.zig + e.id) * 10, ty + Math.sin(e.zig + e.id) * 10, e.turnRate, dt);
+    this.drive(e, dt, maxS, e.accel, 0.88);
+  }
+
+  private updateCrab(e: SimEnemy, dt: number, maxS: number): void {
+    const c = this.localMouseCentroid(e.x, e.y, 280);
+    e.think -= dt;
+    if (e.think <= 0) {
+      e.think = 0.4;
+      const [front, back] = this.frontBack(e, e.radius + 50);
+      const q = this.quadrants(e, e.radius + 32);
+      const wasPinned = e.stun > 0 && e.frontArmor > 0.8;
+      if (q[1]! >= 6 && q[2]! >= 6 && q[3]! >= 6) {
+        // Ringed on all sides: it cannot pick a face to defend.
+        e.stun = 0.5;
+        e.frontArmor = 0.95;
+        e.rearBonus = 1.6;
+        if (!wasPinned) this.alert("pin" + e.id, "巨钳被围死了，腹甲露出来", 6, e.x, e.y, "shellCrack");
+      } else {
+        e.frontArmor = ENEMY_DEFS.crab.frontArmor;
+        e.rearBonus = ENEMY_DEFS.crab.rearBonus;
+      }
+      e.turnRate = ENEMY_DEFS.crab.turnRate * (back > front ? 1.6 : 1);
+    }
+    if (c) {
+      const diff = this.turnToward(e, c.x, c.y, e.turnRate, dt);
+      const go = Math.cos(Math.abs(diff)) > 0.3 && e.stun <= 0;
+      this.drive(e, dt, maxS, go ? e.accel : 0, 0.9);
+    } else {
+      this.turnToward(e, this.width * 0.3, this.height * 0.5, e.turnRate, dt);
+      this.drive(e, dt, maxS, e.accel * 0.6, 0.9);
+    }
+    if (e.cd <= 0 && e.stun <= 0) this.sweep(e, 1.2, e.attackRange + 12, 26, 150, "sweep");
+  }
+
+  /** Arc attack: hits everything in a front arc. Returns hits. */
+  private sweep(e: SimEnemy, halfArc: number, reach: number, cap: number, knock: number, kind: "sweep" | "stomp"): number {
+    const n = Math.min(BIG_CAP, this.mouseHash.query(e.x, e.y, reach, -1, this.nbBig));
+    let hits = 0;
+    let killed = 0;
+    for (let i = 0; i < n && hits < cap; i++) {
+      const m = this.mice[this.nbBig[i]!]!;
+      if (!m.alive) continue;
+      const d = dist(m.x, m.y, e.x, e.y);
+      if (d > reach + m.radius) continue;
+      if (halfArc < Math.PI) {
+        const ang = Math.abs(angleDiff(Math.atan2(m.y - e.y, m.x - e.x), e.facing));
+        if (ang > halfArc) continue;
+      }
+      const dd = d || 1;
+      m.vx += ((m.x - e.x) / dd) * knock;
+      m.vy += ((m.y - e.y) / dd) * knock;
+      const was = m.alive;
+      this.hurtMouse(m, kind === "stomp" ? 14 : e.damage, "sweep");
+      if (was && !m.alive) killed++;
+      hits++;
+    }
+    if (hits >= 3 || kind === "stomp") {
+      e.cd = e.attackCd;
+      const txt =
+        kind === "stomp"
+          ? killed > 0
+            ? `母后踩地！震飞 ${hits} 只，${killed} 只没再起来`
+            : `母后踩地！震飞 ${hits} 只`
+          : killed >= 4
+            ? `钳子扫过，${killed} 只排队的鼠被一并带走`
+            : "钳子横扫！";
+      this.alert(kind + e.id, txt, kind === "stomp" ? 0 : 2.5, e.x, e.y, kind);
+    } else if (hits > 0) {
+      e.cd = e.attackCd * 0.6;
+    }
+    return hits;
+  }
+
+  private updateTower(e: SimEnemy, _dt: number): void {
+    e.vx = 0;
+    e.vy = 0;
+    if (e.poisonCd > 0) return;
+    const c = this.densestMice(e.x, e.y, 560);
+    if (!c) {
+      e.poisonCd = 0.8;
+      return;
+    }
+    e.poisonCd = ENEMY_DEFS.tower.attackCd + this.rng.float(-0.4, 0.4);
+    const flight = 0.9 + dist(e.x, e.y, c.x, c.y) / 900;
+    this.hazards.push({
+      id: this.nextHazard++,
+      kind: "spore",
+      x: c.x + this.rng.float(-14, 14),
+      y: c.y + this.rng.float(-14, 14),
+      r: 60,
+      ttl: flight,
+      maxTtl: flight,
+      strength: 8,
+      owner: e.id,
+      ox: e.x,
+      oy: e.y - e.radius,
+    });
+    this.alert("spore", "孢子弹在空中划线——最密的地方先挨", 8, c.x, c.y, "spore");
+  }
+
+  private updateQueen(e: SimEnemy, dt: number, maxS: number): void {
+    // Rear crack reseals.
+    if (e.cracked) {
+      e.sealT -= dt;
+      if (e.sealT <= 0) {
+        e.cracked = false;
+        e.crack = 0;
+        e.frontArmor = ENEMY_DEFS.queen.frontArmor;
+        this.alert("qseal", "母后的后背裂缝重新封上了", 2, e.x, e.y);
+      }
+    }
+    e.think -= dt;
+    if (e.think <= 0) {
+      e.think = 0.3;
+      const [front, back] = this.frontBack(e, e.radius + 50);
+      const guard = back > front + 2;
+      e.turnRate = ENEMY_DEFS.queen.turnRate * (guard ? 2.2 : 1);
+      if (guard && back > 12) this.alert("qturn", "母后在转身护住后背", 9, e.x, e.y);
+    }
+    const c = this.localMouseCentroid(e.x, e.y, 320);
+    if (c) {
+      const diff = this.turnToward(e, c.x, c.y, e.turnRate, dt);
+      this.drive(e, dt, maxS, Math.cos(Math.abs(diff)) > 0.3 && e.stun <= 0 ? e.accel : 0, 0.9);
+    } else {
+      this.turnToward(e, this.width * 0.35, this.height * 0.5, e.turnRate, dt);
+      this.drive(e, dt, maxS, e.accel * 0.5, 0.9);
+    }
+    // Summon guards.
+    e.summonCd -= dt;
+    if (e.summonCd <= 0) {
+      e.summonCd = e.hp < e.maxHp * 0.5 ? 13 : 17;
+      const guards = this.enemies.filter((o) => o.kind === "beetle" && o.alive && !o.captured).length;
+      if (guards < 6) {
+        for (const side of [-1, 1]) {
+          const px = -Math.sin(e.facing) * side;
+          const py = Math.cos(e.facing) * side;
+          const g = this.addEnemy("beetle", e.x + px * (e.radius + 40), e.y + py * (e.radius + 40));
+          g.facing = e.facing;
+          this.stats.enemiesStart++;
+        }
+        this.alert("summon", "母后召来两只护卫", 0, e.x, e.y, "summon");
+      }
+    }
+    // Stomp once wounded.
+    {
+      e.stompCd -= dt;
+      if (e.stompCd <= 0) {
+        const near = this.mouseHash.query(e.x, e.y, e.radius + 70, -1, this.nbBig);
+        if (near >= 10) {
+          e.stompCd = e.hp < e.maxHp * 0.5 ? 4.5 : 6.5;
+          this.sweep(e, Math.PI, e.radius + 96, 40, 230, "stomp");
+        } else {
+          e.stompCd = 1;
+        }
       }
     }
   }
 
+  private densestMice(x: number, y: number, r: number): { x: number; y: number } | null {
+    // nearest mouse within r, then the centroid around it
+    let best: SimMouse | null = null;
+    let bd = r * r;
+    for (const m of this.mice) {
+      if (!m.alive) continue;
+      const d2 = dist2(m.x, m.y, x, y);
+      if (d2 < bd) {
+        bd = d2;
+        best = m;
+      }
+    }
+    if (!best) return null;
+    return this.localMouseCentroid(best.x, best.y, 90);
+  }
+
+  private loneliestMouse(x: number, y: number, r: number): number {
+    const n = Math.min(BIG_CAP, this.mouseHash.query(x, y, r, -1, this.nbBig));
+    let best = -1;
+    let bestScore = 1e9;
+    const step = Math.max(1, Math.floor(n / 8));
+    for (let i = 0; i < n; i += step) {
+      const m = this.mice[this.nbBig[i]!]!;
+      if (!m.alive) continue;
+      const nn = this.mouseHash.query(m.x, m.y, 34, m.id, this.nb);
+      const score = nn * 60 + dist(m.x, m.y, x, y) * 0.3;
+      if (score < bestScore) {
+        bestScore = score;
+        best = m.id;
+      }
+    }
+    if (best < 0) {
+      // nothing nearby: head for the closest
+      let bd = 1e12;
+      for (const m of this.mice) {
+        if (!m.alive) continue;
+        const d2 = dist2(m.x, m.y, x, y);
+        if (d2 < bd) {
+          bd = d2;
+          best = m.id;
+        }
+      }
+    }
+    return best;
+  }
+
   private updateHazards(dt: number): void {
-    for (const h of this.hazards) {
+    if (this.hazards.length > 48) {
+      let j = 0;
+      for (const h of this.hazards) if (h.ttl > 0) this.hazards[j++] = h;
+      this.hazards.length = j;
+    }
+    for (let hi = 0; hi < this.hazards.length; hi++) {
+      const h = this.hazards[hi]!;
       if (h.ttl <= 0) continue;
       h.ttl -= dt;
+      if (h.kind === "spore") {
+        if (h.ttl <= 0) {
+          this.hazards.push({
+            id: this.nextHazard++,
+            kind: "poison",
+            x: h.x,
+            y: h.y,
+            r: h.r,
+            ttl: 3.6,
+            maxTtl: 3.6,
+            strength: h.strength,
+            owner: h.owner,
+          });
+        }
+        continue;
+      }
       if (h.kind === "poison") {
         const r2 = h.r * h.r;
         for (const m of this.mice) {
           if (!m.alive) continue;
           if (dist2(m.x, m.y, h.x, h.y) <= r2) {
             const fall = 1 - Math.sqrt(dist2(m.x, m.y, h.x, h.y)) / h.r;
-            m.hp -= h.strength * dt * (0.45 + fall);
+            this.hurtMouse(m, h.strength * dt * (0.45 + fall), "poison");
             m.flash = 0.1;
-            if (m.hp <= 0) {
-              m.alive = false;
-              m.hp = 0;
-              this.stats.poisonDeaths++;
-              this.stats.samplesFailure++;
-            }
           }
         }
       } else if (h.kind === "net") {
@@ -997,7 +1588,25 @@ export class BattleSim {
 
   private killEnemy(e: SimEnemy, how: "kill" | "capture"): void {
     if (!e.alive) return;
+    if (how === "kill" && e.kind === "bomber" && e.fuse === -1) {
+      // A popped bomber still goes off.
+      this.lightFuse(e);
+      return;
+    }
     e.alive = false;
+    const bk = this.stats.byKind[e.kind] ?? (this.stats.byKind[e.kind] = [0, 0]);
+    bk[how === "capture" ? 1 : 0]++;
+    if (e.rare && how === "capture") {
+      this.stats.rareCaptured++;
+      this.stats.rareKinds.push(e.kind);
+      this.alert("rarecap" + e.id, `${ENEMY_DEFS[e.kind].rareName ?? "稀有变种"}被活着拖走了！`, 0, e.x, e.y, "rare");
+    }
+    if (e.structure && how === "kill") {
+      this.stats.structuresDestroyed++;
+      const left = this.stats.structuresTotal - this.stats.structuresDestroyed;
+      this.alert("tower" + e.id, left > 0 ? `一座哨塔塌了，还剩 ${left} 座` : "最后一座哨塔塌了", 0, e.x, e.y, "structure");
+    }
+    if (e.boss && how === "kill") this.stats.bossKilled = true;
     if (how === "capture") {
       e.captured = true;
       this.stats.captured++;
@@ -1035,6 +1644,12 @@ export class BattleSim {
         if (ratio > 0.25 && ratio < 0.7) d2 *= 0.65;
         if (ratio < 0.18) d2 *= 1.3; // leave the almost-dead if we want captures? actually dangerous
       }
+      if (e.structure) {
+        const quota = m.weights.siege * 0.55 + Math.max(0, m.adapt.structure) * 0.2;
+        d2 *= m.hash < quota ? 0.12 : 2.2;
+      }
+      if (e.fuse >= 0) d2 *= 6; // nobody sane runs at a lit fuse... mostly
+      if (e.boss) d2 *= 0.85;
       if (m.role === "record") d2 *= 0.9;
       if (d2 < bestS) {
         bestS = d2;
@@ -1106,6 +1721,10 @@ export class BattleSim {
     m.y += m.vy * dt;
     m.x = clamp(m.x, 20, this.width - 20);
     m.y = clamp(m.y, 30, this.height - 30);
+    if (!this.terrain.empty && this.terrain.resolve(m, m.radius)) {
+      m.vx *= 0.8;
+      m.vy *= 0.8;
+    }
     if (m.vx * m.vx + m.vy * m.vy > 4) m.facing = Math.atan2(m.vy, m.vx);
   }
 
@@ -1164,6 +1783,8 @@ export class BattleSim {
         this.outcome = "victory";
       } else if (this.stage.mode === "encounter" && liveE === 0) {
         this.outcome = "victory";
+      } else if (this.stage.mode === "siege" && this.stats.structuresDestroyed >= this.stats.structuresTotal) {
+        this.outcome = "victory";
       } else {
         this.outcome = "timeout";
       }
@@ -1202,6 +1823,22 @@ export class BattleSim {
       }
       return;
     }
+    if (this.stage.mode === "siege") {
+      if (this.stats.structuresTotal > 0 && this.stats.structuresDestroyed >= this.stats.structuresTotal) {
+        this.outcome = "victory";
+        this.alert("end", "哨塔全倒。孢子雨停了。", 0, undefined, undefined, "objective");
+        this.finalizeLoot();
+      }
+      return;
+    }
+    if (this.stage.mode === "boss") {
+      if (this.stats.bossKilled) {
+        this.outcome = "victory";
+        this.alert("end", "母后倒下了。巢穴第一次安静下来。", 0, undefined, undefined, "objective");
+        this.finalizeLoot();
+      }
+      return;
+    }
     // encounter
     if (liveE === 0) {
       this.outcome = "victory";
@@ -1233,6 +1870,7 @@ export class BattleSim {
       Math.min(80, this.miceStart - this.stats.miceAlive),
     );
     this.stats.cheeseLoot += this.stage.mode === "convoy" && this.outcome === "victory" ? 18 : 6;
+    if (this.outcome === "victory" && (this.stage.mode === "siege" || this.stage.mode === "boss")) this.stats.cheeseLoot += 20;
     if (this.outcome === "victory") this.stats.cheeseLoot += 10;
   }
 
@@ -1274,8 +1912,23 @@ function emptyStats(): BattleStats {
     poisonDeaths: 0,
     netsLanded: 0,
     time: 0,
+    blastDeaths: 0,
+    sweepDeaths: 0,
+    swarmDeaths: 0,
+    structuresDestroyed: 0,
+    structuresTotal: 0,
+    rareSeen: 0,
+    rareCaptured: 0,
+    rockBites: 0,
+    pauses: 0,
+    lastMarks: 0,
+    bossKilled: false,
+    byKind: {},
+    rareKinds: [],
   };
 }
+
+type DeathCause = "bite" | "sweep" | "blast" | "swarm" | "poison" | "bramble";
 
 function labelEnemy(kind: EnemyKind): string {
   switch (kind) {
@@ -1287,5 +1940,7 @@ function labelEnemy(kind: EnemyKind): string {
       return "毒蛙";
     case "wagon":
       return "辎重车";
+    default:
+      return ENEMY_LABEL[kind];
   }
 }

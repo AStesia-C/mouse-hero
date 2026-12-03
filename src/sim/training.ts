@@ -12,7 +12,7 @@ import { weightedTraits } from "./samples";
 import { cloneTemplate, nextId, stockTemplate } from "./templates";
 import { MUTATION_LIBRARY } from "./flavor";
 import { combineScores, primaryKindsFromSamples, runValidation } from "./validate";
-import type { ValResult } from "./validate";
+import type { ValField, ValResult } from "./validate";
 
 export interface TrainConfig {
   base: Template;
@@ -22,6 +22,8 @@ export interface TrainConfig {
   count: number;
   seed?: number;
   serial?: number;
+  /** Validation fields the lab has built; undefined = all. */
+  fields?: ValField[];
 }
 
 export interface CandidateRecord {
@@ -62,6 +64,9 @@ function mutateOne(cfg: TrainConfig, target: TraitVec, rng: Rng, index: number):
   adapt.toxic += target.toxic * push + rng.gaussian(0, 0.12 * risk);
   adapt.mobile += target.mobile * push + rng.gaussian(0, 0.12 * risk);
   adapt.weakspot += target.weakspot * push + rng.gaussian(0, 0.14 * risk);
+  for (const k of ["blast", "large", "swarm", "structure"] as const) {
+    if (target[k] > 0.02 || base.adapt[k] > 0.02) adapt[k] += target[k] * push + rng.gaussian(0, 0.12 * risk);
+  }
   // Failure samples about armor teach "don't bite the front"
   const failArmor = cfg.samples.some((s) => s.kind === "failure" && s.traits.armor > 0.5);
   if (failArmor) {
@@ -76,6 +81,12 @@ function mutateOne(cfg: TrainConfig, target: TraitVec, rng: Rng, index: number):
   w.intercept += adapt.speed * 0.9 + adapt.mobile * 0.7 + rng.gaussian(0, 0.1 * risk);
   w.danger += adapt.toxic * 0.95 + rng.gaussian(0, 0.08 * risk);
   w.preSpread += adapt.toxic * 0.9 + rng.gaussian(0, 0.08 * risk);
+  // New dimensions: each trait drives one visible formation habit.
+  w.kite += adapt.blast * 1.05 + adapt.large * 0.2 + (adapt.blast > 0.05 ? rng.gaussian(0, 0.1 * risk) : 0);
+  w.surround += adapt.large * 1.1 + (adapt.large > 0.05 ? rng.gaussian(0, 0.1 * risk) : 0);
+  w.phalanx += adapt.swarm * 1.1 + (adapt.swarm > 0.05 ? rng.gaussian(0, 0.1 * risk) : 0);
+  w.cohesion += adapt.swarm * 0.12;
+  w.siege += adapt.structure * 1.15 + (adapt.structure > 0.05 ? rng.gaussian(0, 0.1 * risk) : 0);
   w.capture += goal === "capture" ? 0.55 : 0;
   w.capture += rng.gaussian(0, 0.08 * risk);
 
@@ -204,12 +215,12 @@ export function evaluateCandidates(
 ): TrainOutput {
   const t0 = now();
   const seed = cfg.seed ?? hashString(cfg.base.id + "val");
-  const primary = primaryKindsFromSamples(cfg.samples.map((s) => s.enemy));
+  const primary = primaryKindsFromSamples(cfg.samples.map((s) => s.enemy), cfg.fields);
   const records: CandidateRecord[] = [];
 
   for (let i = 0; i < candidates.length; i++) {
     const tpl = candidates[i]!;
-    const armor = runValidation(tpl, primary === "speed" ? "speed" : "armor", seed + i * 17);
+    const armor = runValidation(tpl, primary, seed + i * 17);
     records.push({
       template: tpl,
       armor,

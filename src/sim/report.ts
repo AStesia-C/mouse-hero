@@ -6,6 +6,8 @@ import { compositionText, weightedTraits } from "./samples";
 import { batchName, enemyWord, roleLabel } from "./flavor";
 import { describeAdapt } from "./templates";
 import { portrayBatch, portrayalOf } from "./portray";
+import { fieldLine, isNewField } from "./fieldtalk";
+import { FIELD_LABEL, primaryKindsFromSamples } from "./validate";
 
 export interface ReportCard {
   batchName: string;
@@ -81,7 +83,9 @@ function viewOf(rec: CandidateRecord, cfg: TrainConfig): CandidateView {
   const a = rec.armor;
   const lines: string[] = [];
   if (a) {
-    if (cfg.base.role === "sword" || dominantTraits(t.adapt)[0] === "armor") {
+    const fl = fieldLine(a);
+    if (fl) lines.push(fl);
+    else if (cfg.base.role === "sword" || dominantTraits(t.adapt)[0] === "armor") {
       lines.push(`铁壳虫破甲：${formatCrack(a.crackTime)}，绕背命中 ${Math.round(a.rearRatio * 100)}%`);
     }
     if (rec.mixed) {
@@ -139,6 +143,14 @@ function defaultRisk(rec: CandidateRecord, cfg: TrainConfig): string | undefined
 function recommend(best: CandidateRecord, cfg: TrainConfig): string {
   const role = ROLE_LABEL[cfg.base.role];
   const w = best.template.weights;
+  const a = best.armor;
+  if (a && isNewField(a) && cfg.goal !== "capture") {
+    if (a.field === "blast" && w.kite > 0.35) return `推荐带去有爆囊虫的关卡。它们咬一口就退，引信亮起时会先散开。`;
+    if (a.field === "swarm" && w.phalanx > 0.35) return `推荐带去蚁群出没的狭道。遇到蚁潮会收拢成块，落单的少。`;
+    if (a.field === "large" && w.surround > 0.35) return `推荐用于巨钳蟹或母后这类大块头。它们会各占一格围上去，不全堆在正面。`;
+    if (a.field === "structure" && w.siege > 0.35) return `推荐用于攻城战。会分出一股直奔塔基，其余照常清场。`;
+    return `${FIELD_LABEL[a.field]}的成绩记在报告里。建议先在对应关卡打一场再决定要不要扩量。`;
+  }
   if (cfg.goal === "capture") {
     return `推荐用于捕获战。把${role}放到网线前方，少带纯输出批次，以免把活体打成记录。`;
   }
@@ -171,18 +183,26 @@ function riskOf(best: CandidateRecord, cfg: TrainConfig, all: CandidateRecord[])
 function overfitHint(best: CandidateRecord, cfg: TrainConfig): string | undefined {
   if (cfg.goal !== "specialize") return undefined;
   if (best.mixed && best.mixed.generalist + 0.25 < (best.armor?.specialist ?? 0)) {
+    if (isNewField(best.armor)) return `它们在${FIELD_LABEL[best.armor!.field]}里很熟练。换成混编时，请看它们还认不认路。`;
     return "它们在铁壳上很聪明。若下一场出现毒雾或软泥，请看它们还认不认路。";
   }
   return undefined;
 }
 
 function validationBlurb(cfg: TrainConfig): string {
+  const field = primaryKindsFromSamples(cfg.samples.map((s) => s.enemy), cfg.fields);
+  if (cfg.goal !== "capture" && field !== "armor") {
+    return `主靶场：${FIELD_LABEL[field]}（由样本构成决定）；本炉前列另做混编抽检`;
+  }
   if (cfg.goal === "capture") return "主靶场：活体拖拽；抽检：混编";
   if (cfg.goal === "generalize") return "主靶场：纯铁壳；深测：铁壳 + 毒蛙 + 软泥";
   return "主靶场：纯铁壳虫（与实战遭遇可能不同）；本炉首选另做混编抽检";
 }
 
+const FIELD_FAIL = new Set(["爆炸前没有散开", "落单的被蚁群分食", "在钳子前排队", "哨塔没拆完", "追着影子跑"]);
+
 function summarizeCull(all: CandidateRecord[]): string[] {
+  const fieldFails: Record<string, number> = {};
   let teeth = 0;
   let misid = 0;
   let phobia = 0;
@@ -191,14 +211,21 @@ function summarizeCull(all: CandidateRecord[]): string[] {
   for (const c of all) {
     const a = c.armor;
     if (!a) continue;
-    const poor = c.score < 0.32 || (a.rearRatio < 0.18 && a.killed < 1);
-    if (poor && a.rearRatio < 0.15 && a.killed < 2) teeth++;
+    if (a.field === "armor") {
+      const poor = c.score < 0.32 || (a.rearRatio < 0.18 && a.killed < 1);
+      if (poor && a.rearRatio < 0.15 && a.killed < 2) teeth++;
+    } else {
+      for (const n of a.notes) if (FIELD_FAIL.has(n)) fieldFails[n] = (fieldFails[n] ?? 0) + 1;
+    }
     if (c.template.mutations.some((m) => m.id === "lid-hunter" || m.id === "only-iron")) misid++;
     if (c.template.mutations.some((m) => m.id === "shell-phobia")) phobia++;
     if (c.template.mutations.some((m) => m.id === "ethic-question")) ethic++;
     if ((a.poisonDeaths ?? 0) > 6 || (c.mixed?.poisonDeaths ?? 0) > 6) cluster++;
   }
-  return formatCull({ teeth, misid, phobia, ethic, cluster });
+  const lines = formatCull({ teeth, misid, phobia, ethic, cluster });
+  const extra = Object.entries(fieldFails).map(([k, n]) => `${k}：${n}`);
+  if (extra.length && lines[0] === "本炉没有记入废弃项。") return extra;
+  return [...extra, ...lines];
 }
 
 function formatCull(counts: {

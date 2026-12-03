@@ -1,5 +1,5 @@
 import type { EnemyKind, MouseRole, Mutation, TrainGoal } from "./types";
-import { GOAL_LABEL } from "./types";
+import { ENEMY_LABEL, GOAL_LABEL } from "./types";
 
 export function batchName(role: MouseRole, goal: TrainGoal, serial: number): string {
   const n = serial > 0 ? serial : 1;
@@ -29,6 +29,8 @@ export function enemyWord(kind: EnemyKind): string {
       return "毒蛙";
     case "wagon":
       return "运输车队";
+    default:
+      return ENEMY_LABEL[kind];
   }
 }
 

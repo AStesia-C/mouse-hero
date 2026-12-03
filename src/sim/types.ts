@@ -1,8 +1,8 @@
 /** Shared types for the headless simulation. */
 
 export type MouseRole = "sword" | "shield" | "net" | "record";
-export type EnemyKind = "beetle" | "slime" | "frog" | "wagon";
-export type StageMode = "encounter" | "capture" | "convoy";
+export type EnemyKind = "beetle" | "slime" | "frog" | "wagon" | "bomber" | "ant" | "crab" | "tower" | "queen";
+export type StageMode = "encounter" | "capture" | "convoy" | "siege" | "boss";
 export type TrainGoal = "specialize" | "generalize" | "capture";
 export type SampleKind = "live" | "combat" | "failure" | "record";
 export type TemplateOrigin = "stock" | "trained" | "mutant" | "fodder";
@@ -16,6 +16,10 @@ export const TRAIT_KEYS = [
   "toxic",
   "mobile",
   "weakspot",
+  "blast",
+  "large",
+  "swarm",
+  "structure",
 ] as const;
 
 export type TraitKey = (typeof TRAIT_KEYS)[number];
@@ -27,6 +31,10 @@ export interface TraitVec {
   toxic: number;
   mobile: number;
   weakspot: number;
+  blast: number;
+  large: number;
+  swarm: number;
+  structure: number;
 }
 
 export interface BoidWeights {
@@ -52,6 +60,14 @@ export interface BoidWeights {
   frontline: number;
   /** Spread out early when a toxic cloud is ahead. */
   preSpread: number;
+  /** Hit-and-run: back off after a bite (bombers, big sweepers). */
+  kite: number;
+  /** Take an even ring slot around large targets instead of piling at the face. */
+  surround: number;
+  /** Close ranks into a tight block against swarms. */
+  phalanx: number;
+  /** Peel a stream off toward structures. */
+  siege: number;
 }
 
 export interface Mutation {
@@ -99,6 +115,8 @@ export interface SampleStack {
   traits: TraitVec;
   label: string;
   sourceStage?: string;
+  /** Captured rare variant: a catalyst sample. */
+  rare?: boolean;
 }
 
 export interface DeploySlot {
@@ -135,6 +153,9 @@ export interface StageDef {
   timeLimit: number;
   /** Tutorial first loss is framed as data collection. */
   tutorialLoss?: boolean;
+  terrain?: TerrainPatch[];
+  /** Ground color grade for the view. */
+  palette?: "earth" | "moss" | "dusk" | "spore" | "nest";
 }
 
 export interface WaveEnemy {
@@ -144,6 +165,20 @@ export interface WaveEnemy {
   y?: number;
   /** Spread around the spawn cluster. */
   spread?: number;
+  /** Chance (0..1) that each unit is a rare variant. */
+  rare?: number;
+}
+
+export type TerrainKind = "rock" | "water" | "high" | "bramble";
+
+export interface TerrainPatch {
+  kind: TerrainKind;
+  /** Circle if r is set, otherwise rect (x,y top-left, w,h). */
+  x: number;
+  y: number;
+  r?: number;
+  w?: number;
+  h?: number;
 }
 
 export interface BattleStats {
@@ -165,6 +200,21 @@ export interface BattleStats {
   poisonDeaths: number;
   netsLanded: number;
   time: number;
+  blastDeaths: number;
+  sweepDeaths: number;
+  swarmDeaths: number;
+  structuresDestroyed: number;
+  structuresTotal: number;
+  rareSeen: number;
+  rareCaptured: number;
+  rockBites: number;
+  pauses: number;
+  lastMarks: number;
+  bossKilled: boolean;
+  /** Per enemy kind: [killed, captured]. */
+  byKind: Record<string, [number, number]>;
+  /** Kinds of rare variants captured (one entry per capture). */
+  rareKinds: EnemyKind[];
 }
 
 export interface BattleEvent {
@@ -176,7 +226,14 @@ export interface BattleEvent {
     | "poison"
     | "wipe"
     | "objective"
-    | "quote";
+    | "quote"
+    | "blast"
+    | "sweep"
+    | "stomp"
+    | "summon"
+    | "spore"
+    | "structure"
+    | "rare";
   text: string;
   x?: number;
   y?: number;
@@ -194,6 +251,11 @@ export const ENEMY_LABEL: Record<EnemyKind, string> = {
   slime: "高速软泥",
   frog: "毒蛙",
   wagon: "运输车队",
+  bomber: "爆囊虫",
+  ant: "工蚁群",
+  crab: "巨钳蟹",
+  tower: "孢子哨塔",
+  queen: "铁壳母后",
 };
 
 export const GOAL_LABEL: Record<TrainGoal, string> = {
@@ -216,10 +278,16 @@ export const TRAIT_LABEL: Record<TraitKey, string> = {
   toxic: "毒性",
   mobile: "移动目标",
   weakspot: "弱点暴露",
+  blast: "爆炸",
+  large: "大型",
+  swarm: "群居",
+  structure: "结构目标",
 };
 
 export const MODE_LABEL: Record<StageMode, string> = {
   encounter: "遭遇战",
   capture: "捕获战",
   convoy: "收车战",
+  siege: "攻城战",
+  boss: "首领战",
 };

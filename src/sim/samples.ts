@@ -1,6 +1,7 @@
 import { ENEMY_LABEL, SAMPLE_LABEL, type EnemyKind, type SampleKind, type SampleStack, type TraitVec } from "./types";
 import type { BattleStats, StageDef } from "./types";
-import { copyTraits } from "./traits";
+import { copyTraits, zeroTraits } from "./traits";
+import { TRAIT_KEYS } from "./types";
 import { ENEMY_DEFS } from "./catalog";
 import { nextId } from "./templates";
 
@@ -24,12 +25,19 @@ export function makeStack(
   };
 }
 
+export function makeRareStack(enemy: EnemyKind, count: number, sourceStage?: string): SampleStack {
+  const s = makeStack(enemy, "live", count, 1, sourceStage);
+  s.rare = true;
+  s.label = `稀有活体 · ${ENEMY_DEFS[enemy].rareName ?? ENEMY_LABEL[enemy]}`;
+  return s;
+}
+
 /** Merge stacks of the same enemy+kind, averaging quality by count. */
 export function absorb(library: SampleStack[], incoming: SampleStack[]): SampleStack[] {
   const out = library.map((s) => ({ ...s, traits: copyTraits(s.traits) }));
   for (const inc of incoming) {
     if (inc.count <= 0) continue;
-    const hit = out.find((s) => s.enemy === inc.enemy && s.kind === inc.kind);
+    const hit = out.find((s) => s.enemy === inc.enemy && s.kind === inc.kind && !!s.rare === !!inc.rare);
     if (!hit) {
       out.push({ ...inc, traits: copyTraits(inc.traits) });
       continue;
@@ -42,6 +50,12 @@ export function absorb(library: SampleStack[], incoming: SampleStack[]): SampleS
   return out;
 }
 
+const BITE_PRIORITY: EnemyKind[] = ["queen", "beetle", "crab", "frog", "slime", "ant", "wagon", "bomber", "tower"];
+
+/**
+ * Turn what actually happened into samples. Failures are attributed by the
+ * cause of death the sim recorded, kills and captures by enemy kind.
+ */
 export function stacksFromBattle(
   stage: StageDef,
   stats: BattleStats,
@@ -50,21 +64,48 @@ export function stacksFromBattle(
   const unique = Array.from(new Set(enemiesPresent));
   const primary = unique[0] ?? "beetle";
   const out: SampleStack[] = [];
+  const has = (k: EnemyKind) => unique.includes(k);
+  const byKind = stats.byKind ?? {};
 
-  const combatEach = Math.max(1, Math.round(stats.samplesCombat / Math.max(1, unique.length)));
-  for (const k of unique) {
+  // Combat samples: split by who was actually fought (kills weigh most).
+  const weights = unique.map((k) => (byKind[k]?.[0] ?? 0) + 0.5);
+  const wsum = weights.reduce((s, x) => s + x, 0) || 1;
+  unique.forEach((k, i) => {
+    const n = Math.round((stats.samplesCombat * weights[i]!) / wsum);
     const share = k === primary ? 1.1 : 0.8;
-    out.push(makeStack(k, "combat", Math.round(combatEach * share), 0.45, stage.id));
+    out.push(makeStack(k, "combat", Math.max(1, Math.round(n * share)), 0.45, stage.id));
+  });
+
+  // Failure samples by cause of death.
+  let fail = stats.samplesFailure;
+  const take = (k: EnemyKind | undefined, n: number) => {
+    if (!k || n <= 0) return;
+    const c = Math.min(fail, n);
+    if (c <= 0) return;
+    fail -= c;
+    out.push(makeStack(k, "failure", c, 0.62, stage.id));
+  };
+  take(has("bomber") ? "bomber" : undefined, stats.blastDeaths ?? 0);
+  take(has("crab") ? "crab" : has("queen") ? "queen" : undefined, stats.sweepDeaths ?? 0);
+  take(has("ant") ? "ant" : undefined, stats.swarmDeaths ?? 0);
+  take(has("tower") ? "tower" : has("frog") ? "frog" : undefined, stats.poisonDeaths ?? 0);
+  take(BITE_PRIORITY.find(has) ?? primary, fail);
+
+  // Live captures by kind; rare variants become catalyst stacks.
+  const rareLeft: Partial<Record<EnemyKind, number>> = {};
+  for (const k of stats.rareKinds ?? []) rareLeft[k] = (rareLeft[k] ?? 0) + 1;
+  let liveTotal = 0;
+  for (const k of unique) {
+    const caught = byKind[k]?.[1] ?? 0;
+    if (caught <= 0) continue;
+    const rare = Math.min(caught, rareLeft[k] ?? 0);
+    if (rare > 0) out.push(makeRareStack(k, rare, stage.id));
+    if (caught - rare > 0) out.push(makeStack(k, "live", caught - rare, 0.92, stage.id));
+    liveTotal += caught;
   }
-  if (stats.samplesFailure > 0) {
-    // Failures attach to the most punishing present enemy (beetle if any)
-    const failTarget = unique.includes("beetle") ? "beetle" : primary;
-    out.push(makeStack(failTarget, "failure", stats.samplesFailure, 0.62, stage.id));
-  }
-  if (stats.samplesLive > 0) {
-    // Live captures: distribute across present kinds, prefer slimes in capture stages
+  if (stats.samplesLive > liveTotal) {
     const liveKind = unique.includes("slime") && stage.mode === "capture" ? "slime" : primary;
-    out.push(makeStack(liveKind, "live", stats.samplesLive, 0.92, stage.id));
+    out.push(makeStack(liveKind, "live", stats.samplesLive - liveTotal, 0.92, stage.id));
   }
   if (stats.samplesRecord > 0) {
     out.push(makeStack(primary, "record", stats.samplesRecord, 0.8, stage.id));
@@ -85,25 +126,15 @@ export function compositionText(samples: SampleStack[]): string {
 }
 
 export function weightedTraits(samples: SampleStack[]): TraitVec {
-  const acc: TraitVec = { armor: 0, speed: 0, soft: 0, toxic: 0, mobile: 0, weakspot: 0 };
+  const acc = zeroTraits();
   let w = 0;
   for (const s of samples) {
     const k = s.count * (0.4 + s.quality) * kindWeight(s.kind);
     w += k;
-    acc.armor += s.traits.armor * k;
-    acc.speed += s.traits.speed * k;
-    acc.soft += s.traits.soft * k;
-    acc.toxic += s.traits.toxic * k;
-    acc.mobile += s.traits.mobile * k;
-    acc.weakspot += s.traits.weakspot * k;
+    for (const key of TRAIT_KEYS) acc[key] += (s.traits[key] ?? 0) * k;
   }
   if (w <= 0) return acc;
-  acc.armor /= w;
-  acc.speed /= w;
-  acc.soft /= w;
-  acc.toxic /= w;
-  acc.mobile /= w;
-  acc.weakspot /= w;
+  for (const key of TRAIT_KEYS) acc[key] /= w;
   return acc;
 }
 
