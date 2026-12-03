@@ -1,0 +1,28 @@
+// Rendered FPS with a full swarm on screen (headless Chrome, software GL: a lower bound).
+import puppeteer from "puppeteer-core";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function main() {
+  const browser = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true,
+    args: ["--no-sandbox", "--disable-dev-shm-usage", "--window-size=1600,900", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+    defaultViewport: { width: 1600, height: 900 } });
+  const page = await browser.newPage();
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await page.goto("http://127.0.0.1:5173/?debug", { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("button.btn");
+  await sleep(1000);
+  for (const [stage, field] of [["queen-nest", "armor"], ["dusk-highland", "mixed"], ["ant-pass", "swarm"]] as const) {
+    await page.evaluate((s, f) => { const d = (window as any).__mhDebug; d.unlockAll(); d.stage(s, f); }, stage, field);
+    await sleep(4000);
+    const r = await page.evaluate(`new Promise((res) => {
+      let n = 0; const t0 = performance.now();
+      const tick = () => { n++; if (performance.now() - t0 < 3000) requestAnimationFrame(tick); else res({ fps: n / 3, mice: window.__mh.mice(), enemies: window.__mh.enemies() }); };
+      requestAnimationFrame(tick);
+    })`);
+    console.log(stage, JSON.stringify(r));
+    if (stage === "queen-nest") await page.screenshot({ path: "/workspace/mouse-hero/preview/30-anim-boss.png" });
+  }
+  console.log(errs.length ? errs.join("\n") : "no page errors");
+  await browser.close();
+}
+main();
