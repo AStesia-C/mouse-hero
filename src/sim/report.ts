@@ -3,9 +3,9 @@ import { GOAL_LABEL, ROLE_LABEL, TRAIT_LABEL } from "./types";
 import { dominantTraits } from "./traits";
 import type { CandidateRecord, TrainConfig, TrainOutput } from "./training";
 import { compositionText, weightedTraits } from "./samples";
-import { batchName, cullFlavor, enemyWord, roleLabel } from "./flavor";
-import { Rng } from "./rng";
+import { batchName, enemyWord, roleLabel } from "./flavor";
 import { describeAdapt } from "./templates";
+import { portrayBatch, portrayalOf } from "./portray";
 
 export interface ReportCard {
   batchName: string;
@@ -40,17 +40,17 @@ export interface CandidateView {
 }
 
 export function buildReport(cfg: TrainConfig, out: TrainOutput, serial: number): ReportCard {
-  const rng = new Rng(out.seed ^ 0x9e3779b9);
-  const name = batchName(cfg.base.role, cfg.goal, serial, rng);
+  const name = batchName(cfg.base.role, cfg.goal, serial);
   const ranked = out.candidates;
+  portrayBatch(cfg, ranked, out.seed);
   const best = ranked[0]!;
   const second = ranked[1];
   const mutants = ranked
     .filter((c) => c.template.mutations.some((m) => m.kind === "weird" || m.kind === "negative") || c.template.origin === "mutant")
     .slice(0, 2);
 
-  const cull = summarizeCull(ranked, rng);
-  const bestView = viewOf(best, cfg, true);
+  const cull = summarizeCull(ranked);
+  const bestView = viewOf(best, cfg);
   const rec = recommend(best, cfg);
   const risk = riskOf(best, cfg, ranked);
   const overfit = overfitHint(best, cfg);
@@ -65,8 +65,8 @@ export function buildReport(cfg: TrainConfig, out: TrainOutput, serial: number):
     sampleText: compositionText(cfg.samples),
     validationText: validationBlurb(cfg),
     best: bestView,
-    runnerUp: second ? viewOf(second, cfg, false) : undefined,
-    mutants: mutants.filter((m) => m.template.id !== best.template.id && m.template.id !== second?.template.id).map((m) => viewOf(m, cfg, false)),
+    runnerUp: second ? viewOf(second, cfg) : undefined,
+    mutants: mutants.filter((m) => m.template.id !== best.template.id && m.template.id !== second?.template.id).map((m) => viewOf(m, cfg)),
     cull,
     recommendation: rec,
     riskNote: risk,
@@ -75,7 +75,7 @@ export function buildReport(cfg: TrainConfig, out: TrainOutput, serial: number):
   };
 }
 
-function viewOf(rec: CandidateRecord, cfg: TrainConfig, isBest: boolean): CandidateView {
+function viewOf(rec: CandidateRecord, cfg: TrainConfig): CandidateView {
   const t = rec.template;
   const s = t.scores;
   const a = rec.armor;
@@ -98,8 +98,9 @@ function viewOf(rec: CandidateRecord, cfg: TrainConfig, isBest: boolean): Candid
     for (const n of s.notes.slice(0, 2)) lines.push(n);
   }
 
-  const behavior = behaviorText(rec, cfg);
-  const risk = t.mutations.find((m) => m.risk)?.risk ?? (isBest ? defaultRisk(rec, cfg) : undefined);
+  const portrayed = portrayalOf(rec);
+  const behavior = portrayed?.comment ?? t.notes ?? "";
+  const risk = portrayed?.risk ?? t.mutations.find((m) => m.risk)?.risk;
 
   return {
     index: t.candidateIndex ?? rec.rank,
@@ -126,33 +127,11 @@ function grade(v: number): string {
   return "糟糕";
 }
 
-function behaviorText(rec: CandidateRecord, cfg: TrainConfig): string {
-  const w = rec.template.weights;
-  const bits: string[] = [];
-  const rear = rec.armor?.rearRatio ?? 0;
-  if (w.flank > 0.5 || rear > 0.35) bits.push("绕背");
-  if (w.weakspot > 0.45 || rear > 0.45) bits.push("集火腹部");
-  if ((w.flank > 0.7 || rear > 0.5) && rec.template.role === "sword") bits.push("拒绝在正面浪费牙齿");
-  if (w.intercept > 0.7) bits.push("在前方结网");
-  if (w.preSpread > 0.7 || w.danger > 0.9) bits.push("见毒先散");
-  if (w.capture > 0.6) bits.push("下手留情");
-  if (w.cohesion < 0.35) bits.push("队形松散");
-  if (rec.template.mutations.length) {
-    bits.push(rec.template.mutations[0]!.blurb.replace(/。$/, ""));
-  }
-  if (bits.length === 0) {
-    bits.push(cfg.goal === "specialize" ? "仍偏向直线冲锋" : "行为接近库存批次");
-  }
-  return bits.join("、");
-}
 
 function defaultRisk(rec: CandidateRecord, cfg: TrainConfig): string | undefined {
   const mixed = rec.mixed;
   if (cfg.goal === "specialize" && mixed && mixed.generalist < 0.35 && (rec.armor?.specialist ?? 0) > 0.6) {
-    return "靶场里几乎全是铁壳。换一种对手，它可能还按开罐的方式走位";
-  }
-  if (rec.template.adapt.armor > 0.8 && rec.template.adapt.soft < 0.15 && rec.template.adapt.toxic < 0.15) {
-    return "可能把锅盖识别为敌人";
+    return "铁壳靶场上分数好看，换一种对手时未必还认得路。";
   }
   return undefined;
 }
@@ -200,10 +179,10 @@ function overfitHint(best: CandidateRecord, cfg: TrainConfig): string | undefine
 function validationBlurb(cfg: TrainConfig): string {
   if (cfg.goal === "capture") return "主靶场：活体拖拽；抽检：混编";
   if (cfg.goal === "generalize") return "主靶场：纯铁壳；深测：铁壳 + 毒蛙 + 软泥";
-  return "主靶场：纯铁壳虫（与实战遭遇可能不同）；优胜候选另做混编抽检";
+  return "主靶场：纯铁壳虫（与实战遭遇可能不同）；本炉首选另做混编抽检";
 }
 
-function summarizeCull(all: CandidateRecord[], rng: Rng): string[] {
+function summarizeCull(all: CandidateRecord[]): string[] {
   let teeth = 0;
   let misid = 0;
   let phobia = 0;
@@ -219,10 +198,24 @@ function summarizeCull(all: CandidateRecord[], rng: Rng): string[] {
     if (c.template.mutations.some((m) => m.id === "ethic-question")) ethic++;
     if ((a.poisonDeaths ?? 0) > 6 || (c.mixed?.poisonDeaths ?? 0) > 6) cluster++;
   }
-  // Keep the graveyard populated even if many passed — leftover random duds
-  if (teeth < 8) teeth += Math.max(0, Math.floor(all.length * 0.12) - teeth);
-  if (misid === 0 && all.length > 40) misid = rng.int(2, 9);
-  return cullFlavor(rng, { teeth, misid, phobia, ethic, cluster });
+  return formatCull({ teeth, misid, phobia, ethic, cluster });
+}
+
+function formatCull(counts: {
+  teeth: number;
+  misid: number;
+  phobia: number;
+  ethic: number;
+  cluster: number;
+}): string[] {
+  const lines: string[] = [];
+  if (counts.teeth > 0) lines.push(`牙齿损耗过快：${counts.teeth}`);
+  if (counts.misid > 0) lines.push(`识别目标错误：${counts.misid}`);
+  if (counts.phobia > 0) lines.push(`绕得太开：${counts.phobia}`);
+  if (counts.cluster > 0) lines.push(`在毒雾里开会：${counts.cluster}`);
+  if (counts.ethic > 0) lines.push(`训练中途停下来想了想：${counts.ethic}`);
+  if (lines.length === 0) lines.push("本炉没有记入废弃项。");
+  return lines;
 }
 
 export function sampleHeadline(samples: SampleStack[]): string {

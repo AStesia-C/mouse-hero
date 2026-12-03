@@ -1,6 +1,5 @@
 import type {
   BoidWeights,
-  MouseRole,
   Mutation,
   SampleStack,
   Template,
@@ -11,7 +10,7 @@ import { Rng, hashString } from "./rng";
 import { clampTraits, clampWeights, copyTraits, copyWeights } from "./traits";
 import { weightedTraits } from "./samples";
 import { cloneTemplate, nextId, stockTemplate } from "./templates";
-import { MUTATION_LIBRARY, candidateName } from "./flavor";
+import { MUTATION_LIBRARY } from "./flavor";
 import { combineScores, primaryKindsFromSamples, runValidation } from "./validate";
 import type { ValResult } from "./validate";
 
@@ -117,11 +116,9 @@ function mutateOne(cfg: TrainConfig, target: TraitVec, rng: Rng, index: number):
 
   const clampedA = clampTraits(adapt, 0, 1.45);
   const clampedW = clampWeights(w);
-  const quality = guessQuality(clampedW, clampedA, mutations, base.role);
-
   return cloneTemplate(base, {
     id: nextId("c"),
-    name: candidateName(base.role, quality, rng),
+    name: `#${index}`,
     generation: base.generation + 1,
     parentId: base.id,
     adapt: clampedA,
@@ -195,18 +192,6 @@ function applyMutation(w: BoidWeights, adapt: TraitVec, mut: Mutation): void {
   }
 }
 
-function guessQuality(
-  w: BoidWeights,
-  a: TraitVec,
-  mutations: Mutation[],
-  role: MouseRole,
-): "good" | "weird" | "poor" {
-  if (mutations.some((m) => m.kind === "weird" || m.kind === "negative")) return "weird";
-  if (role === "sword" && w.flank < 0.25 && a.armor < 0.3) return "poor";
-  if (role === "net" && w.intercept < 0.25) return "poor";
-  if (w.flank + w.intercept + w.danger + a.armor + a.speed + a.toxic < 0.6) return "poor";
-  return "good";
-}
 
 /**
  * Evaluate a list of already-generated candidates.
@@ -261,14 +246,6 @@ export function evaluateCandidates(
   records.forEach((r, i) => {
     r.rank = i + 1;
   });
-
-  // Give the actual best a stable, readable name if it's a sword armor run
-  const best = records[0];
-  if (best && best.template.role === "sword" && (best.armor?.rearRatio ?? 0) > 0.35) {
-    if (!best.template.mutations.some((m) => m.kind === "weird")) {
-      best.template.name = "开罐礼仪型";
-    }
-  }
 
   return {
     batchId: nextId("batch"),

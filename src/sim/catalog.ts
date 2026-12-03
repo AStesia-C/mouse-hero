@@ -227,12 +227,12 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
 export function stockTemplateName(role: MouseRole): string {
   switch (role) {
     case "sword":
-      return "热血冲锋型";
+      return "库存剑鼠";
     case "shield":
-      return "第一排志愿者";
+      return "库存盾鼠";
     case "net":
-      return "实习网手";
+      return "库存网鼠";
     case "record":
-      return "见习书记";
+      return "库存记录鼠";
   }
 }

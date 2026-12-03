@@ -520,8 +520,8 @@ export class GameApp {
     const box = el("div", { class: "panel" },
       el("h3", { text: "鼠鼠训练炉" }),
       el("p", { class: "note", text: tutorial
-        ? "用第一场的失败，教剑鼠绕到壳后面去。你只需确认训练集和目标——不要手调参数。点下训练后，会直接看到优胜候选的一小段缩影，再出报表。"
-        : "选择基础模板、训练样本和目标。一次生成一批候选，验证场会自动跑完，你只负责看报表、做保存。" }),
+        ? "用第一场的失败记录开一炉。你只需确认样本和目标——不要手调参数。训完会播一小段验证缩影，再出记录。走位好不好，以这份记录里的数字为准。"
+        : "选择基础模板、训练样本和目标。一次生成一批候选，验证场会自动跑完，你只负责看记录、做保存。" }),
     );
 
     box.append(el("h3", { style: "font-size:18px;margin-top:8px", text: "基础模板" }));
@@ -617,7 +617,7 @@ export class GameApp {
           el("h2", { text: "炉火已经升起" }),
           el("p", { text: `正在生成 ${cfg.count} 个候选模板，并送进验证场……` }),
           bar(0),
-          el("p", { class: "sub", id: "train-eta", text: "优胜者会直接被拉出来走一遍给你看。" }),
+          el("p", { class: "sub", id: "train-eta", text: "跑完后会抽出本炉首选，在验证场走一小段给你看。" }),
         ),
       ),
     );
@@ -697,7 +697,7 @@ export class GameApp {
     });
     this.render(() =>
       el("div", { class: "hud" },
-        el("div", { class: "preview-banner", text: `验证缩影 · ${best.name}　正在演示优胜候选` }),
+        el("div", { class: "preview-banner", text: `验证缩影 · ${best.name}　正在演示本炉首选` }),
       ),
     );
     this.waitScene(() => {
@@ -715,7 +715,7 @@ export class GameApp {
     if (this.scene) this.scene.paused = true;
     const best = report.best;
     const recButtons = el("div", { class: "row" });
-    recButtons.append(this.btn("保存最佳候选到档案", () => this.askSave(templates.find((t) => t.id === best.templateId)!, "best")));
+    recButtons.append(this.btn("把首选存进档案", () => this.askSave(templates.find((t) => t.id === best.templateId)!, "best")));
     if (report.mutants[0]) {
       recButtons.append(this.btn(`也看看变异：${report.mutants[0].name}`, () => {
         const t = templates.find((x) => x.id === report.mutants[0]!.templateId);
@@ -726,7 +726,7 @@ export class GameApp {
 
     this.render(() => {
       const body = el("div", { class: "report-body" },
-        el("div", { class: "report-kicker", text: "BATCH TRAINING REPORT" }),
+        el("div", { class: "report-kicker", text: "工坊训练记录" }),
         el("header", {},
           el("h2", { text: `批次训练报告：${report.batchName}` }),
         ),
@@ -734,24 +734,24 @@ export class GameApp {
         el("p", { class: "muted", text: `验证：${report.validationText}　用时 ${(report.elapsedMs / 1000).toFixed(1)} 秒` }),
         el("div", { class: "report-grid" },
           el("div", { class: "cand" },
-            el("div", { class: "report-kicker", text: "BEST CANDIDATE" }),
-            el("h3", { text: `#${best.index}「${best.name}」` }),
+            el("div", { class: "report-kicker", text: "本炉首选" }),
+            el("h3", { text: best.name }),
             el("ul", {}, ...best.lines.map((l) => el("li", { text: l }))),
-            el("p", { text: `行为特征：${best.behavior}` }),
+            el("p", { text: `评语：${best.behavior}` }),
             best.risk ? el("p", { class: "risk", text: `风险备注：${best.risk}` }) : el("span"),
           ),
           el("div", {},
             report.runnerUp
               ? el("div", { class: "cand compact", style: "margin-bottom:8px" },
-                  el("div", { class: "report-kicker", text: "RUNNER-UP" }),
-                  el("h3", { text: `#${report.runnerUp.index}「${report.runnerUp.name}」` }),
+                  el("div", { class: "report-kicker", text: "备选" }),
+                  el("h3", { text: report.runnerUp.name }),
                   el("p", { text: report.runnerUp.behavior }),
                 )
               : el("span"),
             ...report.mutants.slice(0, 2).map((m) =>
               el("div", { class: "cand compact", style: "margin-bottom:8px" },
                 el("div", { class: "report-kicker", text: "异常变异" }),
-                el("h3", { text: `#${m.index}「${m.name}」` }),
+                el("h3", { text: m.name }),
                 el("p", { text: m.risk ? `${m.behavior}　${m.risk}` : m.behavior }),
               ),
             ),
@@ -812,7 +812,7 @@ export class GameApp {
         el("div", { class: "modal hit" },
           el("h2", { text: `「${template.name}」已入库` }),
           el("p", { class: "lead", text: tutorial
-            ? "用这个模板量产一批剑鼠，再打一场铁壳丘陵。这一次，你应该能从潮水的形状里看出它们学会了什么。"
+            ? "用你刚存下的这份再打一场铁壳丘陵。看潮水的走位有没有变化——以当场为准，不保证每炉都一样。"
             : why === "mutant"
               ? "变异已经归档。带不带上场，随你。"
               : "模板已在档案室。去复制车间配比出征，或再训一炉。" }),
@@ -989,7 +989,7 @@ export class GameApp {
       const item = el("div", { class: "list-item" },
         el("div", {},
           el("div", { text: r.batchName }),
-          el("div", { class: "meta", text: `最佳：${r.best.name} · ${GOAL_LABEL[r.goal]} · ${r.candidateCount} 候选` }),
+          el("div", { class: "meta", text: `首选：${r.best.name} · ${GOAL_LABEL[r.goal]} · ${r.candidateCount} 候选` }),
         ),
       );
       item.addEventListener("click", () => {

@@ -79,7 +79,7 @@ async function main() {
   await page.screenshot({ path: `${OUT}/03-report.png`, type: "png" });
   console.log("wrote 03-report.png");
 
-  await clickText(page, "保存最佳候选到档案");
+  await clickText(page, "把首选存进档案");
   await waitForText(page, "空位", 10000);
   const slotted = await page.evaluate(() => {
     const slots = Array.from(document.querySelectorAll(".slot"));

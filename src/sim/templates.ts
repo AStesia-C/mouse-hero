@@ -43,11 +43,11 @@ export function cloneTemplate(t: Template, patch: Partial<Template> = {}): Templ
   };
 }
 
-/** A strongly trained "开罐礼仪型" used if we ever need a known-good reference. */
+/** A known-good flanking sword used only by balance scripts, never as a tutorial brand. */
 export function referenceFlankSword(): Template {
   return {
     id: nextId("ref"),
-    name: "开罐礼仪型",
+    name: "参照·绕侧剑鼠",
     role: "sword",
     generation: 1,
     parentId: "stock-sword",
@@ -63,7 +63,7 @@ export function referenceFlankSword(): Template {
     },
     mutations: [],
     origin: "trained",
-    notes: "绕背、集火腹部、拒绝在正面浪费牙齿。",
+    notes: "验证用参照批次：更愿意从侧后集火。不作为训练招牌名。",
   };
 }
 

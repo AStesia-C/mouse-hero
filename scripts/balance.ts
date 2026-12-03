@@ -72,3 +72,86 @@ console.log("  behavior:", report.best.behavior);
 console.log("  rec:", report.recommendation);
 console.log("  risk:", report.riskNote);
 console.log("  cull:", report.cull.join(" / "));
+
+
+console.log("\n=== portrayal samples ===");
+const seeds = [2026, 7, 99, 2024, 31415, 888];
+let brandHits = 0;
+let nameCollisions = 0;
+const bannedEnd: string[] = [];
+for (const seed of seeds) {
+  const scfg = { ...cfg, count: 32, seed, serial: seed % 50 };
+  const scands = generateCandidates(scfg);
+  const sout = evaluateCandidates(scfg, scands);
+  const sreport = buildReport(scfg, sout, scfg.serial);
+  const names = sout.candidates.map((c) => c.template.name);
+  const uniq = new Set(names);
+  if (uniq.size !== names.length) {
+    nameCollisions++;
+    console.log(`  COLLISION seed=${seed}`);
+  }
+  for (const n of names) {
+    if (/开罐礼仪型|钳形志愿兵|恐壳症携带者|锅盖通缉犯/.test(n)) brandHits++;
+    if (/[型者官班]$/.test(n) || /「[^」]*[型者官班]」$/.test(n)) bannedEnd.push(n);
+  }
+  const m = sreport.mutants[0];
+  console.log(`--- seed ${seed}  batch=${sreport.batchName} ---`);
+  console.log(`  首选  ${sreport.best.name}`);
+  console.log(`        评语：${sreport.best.behavior}`);
+  if (sreport.best.risk) console.log(`        风险：${sreport.best.risk}`);
+  if (sreport.runnerUp) {
+    console.log(`  备选  ${sreport.runnerUp.name}`);
+    console.log(`        评语：${sreport.runnerUp.behavior}`);
+  }
+  if (m) {
+    console.log(`  变异  ${m.name}`);
+    console.log(`        评语：${m.behavior}`);
+  } else {
+    console.log("  变异  （本炉未单列）");
+  }
+  console.log(`  废弃  ${sreport.cull.join(" / ")}`);
+}
+
+const fullCfg = { ...cfg, count: 192, seed: 4242, serial: 3 };
+const t1 = Date.now();
+const fc = generateCandidates(fullCfg);
+const fo = evaluateCandidates(fullCfg, fc);
+const fr = buildReport(fullCfg, fo, 3);
+const fnames = fo.candidates.map((c) => c.template.name);
+const funiq = new Set(fnames);
+const nick = fnames.filter((n) => n.includes("「")).length;
+const plain = fnames.length - nick;
+console.log(`\n--- full batch 192 in ${Date.now() - t1}ms  ${fr.batchName} ---`);
+console.log(`  unique ${funiq.size}/${fnames.length}  nicknames=${nick}  numbered=${plain}`);
+const plains = fo.candidates.filter((c) => !c.template.name.includes("「")).slice(0, 5);
+for (const c of plains) {
+  console.log(`  平名  ${c.template.name}`);
+  if (c.template.notes) console.log(`        评语：${c.template.notes}`);
+}
+console.log(`  首选  ${fr.best.name}`);
+console.log(`        评语：${fr.best.behavior}`);
+if (fr.best.risk) console.log(`        风险：${fr.best.risk}`);
+if (fr.runnerUp) {
+  console.log(`  备选  ${fr.runnerUp.name}`);
+  console.log(`        评语：${fr.runnerUp.behavior}`);
+}
+for (const m of fr.mutants) {
+  console.log(`  变异  ${m.name}`);
+  console.log(`        评语：${m.behavior}`);
+}
+console.log(`  推荐  ${fr.recommendation}`);
+console.log(`  风险  ${fr.riskNote}`);
+console.log(`  废弃  ${fr.cull.join(" / ")}`);
+if (fnames.some((n) => /开罐礼仪型|钳形志愿兵|恐壳症携带者|锅盖通缉犯/.test(n))) {
+  brandHits++;
+  console.log("  BRAND NAME IN FULL BATCH");
+}
+if (funiq.size !== fnames.length) {
+  nameCollisions++;
+  console.log("  COLLISION IN FULL BATCH");
+}
+for (const n of fnames) {
+  if (/[型者官班]$/.test(n) || /「[^」]*[型者官班]」$/.test(n)) bannedEnd.push(n);
+}
+console.log(`\nchecks: brandHits=${brandHits} collisions=${nameCollisions} bannedEndings=${bannedEnd.length}`);
+if (bannedEnd.length) console.log("  banned:", bannedEnd.slice(0, 8).join(" | "));
