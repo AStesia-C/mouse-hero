@@ -107,6 +107,12 @@ export function stacksFromBattle(
     const liveKind = unique.includes("slime") && stage.mode === "capture" ? "slime" : primary;
     out.push(makeStack(liveKind, "live", stats.samplesLive - liveTotal, 0.92, stage.id));
   }
+  if (stats.bossKilled) {
+    const shard = makeRareStack("queen", 1, stage.id);
+    shard.kind = "combat";
+    shard.label = `催化样本 · ${ENEMY_DEFS.queen.rareName ?? "母后甲片"}`;
+    out.push(shard);
+  }
   if (stats.samplesRecord > 0) {
     out.push(makeStack(primary, "record", stats.samplesRecord, 0.8, stage.id));
   }

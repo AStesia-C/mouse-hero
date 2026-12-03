@@ -4,6 +4,8 @@ import { absorb } from "../sim/samples";
 import { allStock, cloneTemplate } from "../sim/templates";
 import { normalizeTraits, normalizeWeights } from "../sim/traits";
 import { unlockedIds, nodeOf } from "../sim/campaign";
+import { refreshMutations } from "../sim/affixes";
+import { archiveSize, type BestiaryEntry, type FacilityId } from "./lab";
 
 export const ARCHIVE_SIZE = 6;
 export const MAX_DEPLOY_TEMPLATES = 3;
@@ -30,10 +32,14 @@ export interface Campaign {
   played: string[];
   /** Stage ids whose first-clear reward was paid. */
   rewarded: string[];
+  /** Facility levels (1..3). */
+  lab: Record<FacilityId, number>;
+  bestiary: Record<string, BestiaryEntry>;
+  sorties: number;
 }
 
 export const SAVE_KEY = "mouse-hero-save";
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 
 export function newCampaign(): Campaign {
   return {
@@ -54,6 +60,9 @@ export function newCampaign(): Campaign {
     cleared: [],
     played: [],
     rewarded: [],
+    lab: { furnace: 1, cold: 1, archive: 1, workshop: 1, field: 1 },
+    bestiary: {},
+    sorties: 0,
   };
 }
 
@@ -87,7 +96,7 @@ export function recordResult(c: Campaign, stageId: string, victory: boolean): { 
 }
 
 function fixTemplate(t: Template): Template {
-  return { ...t, adapt: normalizeTraits(t.adapt), weights: normalizeWeights(t.weights), mutations: t.mutations ?? [] };
+  return { ...t, adapt: normalizeTraits(t.adapt), weights: normalizeWeights(t.weights), mutations: refreshMutations(t.mutations), lineage: t.lineage ?? [] };
 }
 
 export function saveCampaign(c: Campaign): boolean {
@@ -137,8 +146,11 @@ export function migrate(src: Partial<Campaign>): Campaign {
   const base = newCampaign();
   const c: Campaign = { ...base, ...src, flags: { ...base.flags, ...(src.flags ?? {}) } } as Campaign;
   c.library = (src.library ?? []).map((s) => ({ ...s, traits: normalizeTraits(s.traits) }));
+  c.lab = { ...base.lab, ...(src.lab ?? {}) };
+  c.bestiary = src.bestiary ?? {};
+  c.sorties = src.sorties ?? 0;
   const arch = (src.archive ?? []).map((t) => (t ? fixTemplate(t) : null));
-  const size = Math.max(ARCHIVE_SIZE, arch.length);
+  const size = Math.max(archiveSize(c), arch.length);
   c.archive = Array.from({ length: size }, (_, i) => arch[i] ?? null);
   c.lastTemplates = (src.lastTemplates ?? []).map(fixTemplate);
   c.reports = src.reports ?? [];

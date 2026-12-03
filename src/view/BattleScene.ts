@@ -460,7 +460,28 @@ export class BattleScene extends Phaser.Scene {
     } else if (ev.kind === "rare" && ev.x !== undefined && ev.y !== undefined) {
       this.ring(ev.x, ev.y, 12, 70, 0xffe080, 600, 3);
       this.burst(ev.x, ev.y, ASSETS.spark, 12, 0xffe080);
+    } else if (ev.x !== undefined && ev.y !== undefined) {
+      if (ev.kind === "think") this.floatText(ev.x, ev.y - 12, "？", "#f3e6c8");
+      else if (ev.kind === "nibble") this.floatText(ev.x, ev.y - 10, "嚼嚼", "#e8d5b0");
+      else if (ev.kind === "dodge") {
+        this.ring(ev.x, ev.y, 4, 18, 0xc8fff4, 260, 2);
+        this.floatText(ev.x, ev.y - 10, "滑", "#c8fff4");
+      } else if (ev.kind === "scream") {
+        this.ring(ev.x, ev.y, 6, 36, 0xfff0d0, 320, 2);
+        this.floatText(ev.x, ev.y - 12, "吱！", "#fff0d0");
+      } else if (ev.kind === "pop") {
+        this.ring(ev.x, ev.y, 6, 34, 0xff9a50, 300, 3);
+        this.burst(ev.x, ev.y, ASSETS.spark, 6, 0xffa060);
+      }
     }
+  }
+
+  private floatText(x: number, y: number, s: string, color: string): void {
+    const tx = this.temp(
+      this.add.text(x, y, s, { fontFamily: "ZCOOL XiaoWei, serif", fontSize: "16px", color, stroke: "#2a1c14", strokeThickness: 3 })
+        .setOrigin(0.5).setDepth(9.5),
+    );
+    this.tweens.add({ targets: tx, y: y - 22, alpha: 0, duration: 900, ease: "Quad.Out", onComplete: () => tx.destroy() });
   }
 
   private transient = new Set<Phaser.GameObjects.GameObject>();

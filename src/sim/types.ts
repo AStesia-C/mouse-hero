@@ -95,6 +95,12 @@ export interface Template {
   notes?: string;
   /** Validation scores cached after training. */
   scores?: TemplateScores;
+  /** Named ancestors, nearest first (stock names excluded). */
+  lineage?: string[];
+  /** Names of the two parents when this came out of the fusion vat. */
+  fusedFrom?: [string, string];
+  /** Affix ids gained in this generation (vs inherited). */
+  fresh?: string[];
 }
 
 export interface TemplateScores {
@@ -210,6 +216,8 @@ export interface BattleStats {
   rockBites: number;
   pauses: number;
   lastMarks: number;
+  /** Affix fact counters keyed by affix id (only what really happened). */
+  aff: Record<string, number>;
   bossKilled: boolean;
   /** Per enemy kind: [killed, captured]. */
   byKind: Record<string, [number, number]>;
@@ -233,7 +241,12 @@ export interface BattleEvent {
     | "summon"
     | "spore"
     | "structure"
-    | "rare";
+    | "rare"
+    | "think"
+    | "nibble"
+    | "dodge"
+    | "scream"
+    | "pop";
   text: string;
   x?: number;
   y?: number;

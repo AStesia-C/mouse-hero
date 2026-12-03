@@ -3,6 +3,7 @@ import type { CandidateRecord, TrainConfig } from "./training";
 import type { ValResult } from "./validate";
 import { Rng } from "./rng";
 import { fieldPortrait, isNewField } from "./fieldtalk";
+import { affixClause, type AffixTalkCtx } from "./affixtalk";
 
 export interface Portrayal {
   /** Stored and shown name. Always includes the candidate index. */
@@ -32,7 +33,9 @@ interface Facts {
   mixedCasualties: number;
   captureRan: boolean;
   specialist: number;
+  /** Affixes gained this generation (inherited ones are not news). */
   mutations: Mutation[];
+  aff: Record<string, number>;
   notes: string[];
   dFlank: number;
   dWeak: number;
@@ -144,7 +147,8 @@ function extractFacts(rec: CandidateRecord, base: Template): Facts {
     mixedCasualties: mixed?.casualties ?? 0,
     captureRan: !!cap,
     specialist: a?.specialist ?? 0,
-    mutations: t.mutations.slice(),
+    mutations: t.mutations.filter((m) => (t.fresh ?? []).includes(m.id)),
+    aff: mergeAff(a?.aff, mixed?.aff, cap?.aff),
     notes: (t.scores?.notes ?? a?.notes ?? []).slice(),
     dFlank: t.weights.flank - base.weights.flank,
     dWeak: t.weights.weakspot - base.weights.weakspot,
@@ -265,34 +269,6 @@ function nicknameOptions(f: Facts, theme: Theme): string[] {
   return out.filter((n) => n && !BANNED_END.test(n));
 }
 
-function mutationNick(mut: Mutation, f: Facts): string[] {
-  switch (mut.id) {
-    case "lid-hunter":
-      return ["见圆就咬", "连锅盖也不放过"];
-    case "shell-hate":
-      return ["见壳不要命"];
-    case "shell-phobia":
-      return ["绕得太开", "见壳先躲开"];
-    case "ethic-question":
-      return ["中途停下来想了想"];
-    case "only-iron":
-      return ["只熟铁壳", "换个对手就愣住"];
-    case "over-chase":
-      return ["谁跑追谁"];
-    case "over-hold":
-      return ["按住了拖不回"];
-    case "auto-spread":
-      return f.mixedPoison <= 2 ? ["还没进雾就散开"] : ["会躲毒，但这次仍折了人"];
-    case "lead-shot":
-      return ["网撒在它要去的地方"];
-    case "sharp-spot":
-      return f.rearRatio >= 0.55 ? ["专啃接缝"] : ["想啃接缝，却不太准"];
-    case "last-mark":
-      return ["倒下前还把接缝传出去"];
-    default:
-      return [];
-  }
-}
 
 function plainName(f: Facts): string {
   const bits: string[] = [];
@@ -337,7 +313,7 @@ function writeComment(f: Facts, theme: Theme, rng: Rng): string {
 function matchesTheme(s: string, f: Facts, theme: Theme): boolean {
   switch (theme) {
     case "mutation":
-      return !!f.mutations[0] && s.includes(mutationMarker(f.mutations[0]!));
+      return !!f.mutations[0] && s.includes(mutationMarker(f.mutations[0]!, f));
     case "overfit":
       return s.includes("混编") || s.includes("换到") || s.includes("靶场");
     case "poison":
@@ -463,67 +439,7 @@ function commentVariants(f: Facts): string[] {
     });
 }
 
-function mutationMarker(mut: Mutation): string {
-  switch (mut.id) {
-    case "lid-hunter":
-      return "锅盖";
-    case "shell-hate":
-      return "不要命";
-    case "shell-phobia":
-      return "绕得太开";
-    case "ethic-question":
-      return "是不是勇者";
-    case "only-iron":
-      return "软泥和毒雾";
-    case "over-chase":
-      return "谁跑";
-    case "over-hold":
-      return "拖不回";
-    case "auto-spread":
-      return "毒雾";
-    case "lead-shot":
-      return "将要走到";
-    case "sharp-spot":
-      return "接缝";
-    case "last-mark":
-      return "传给附近同伴";
-    default:
-      return mut.name;
-  }
-}
 
-function mutationClause(mut: Mutation, f: Facts): string | undefined {
-  switch (mut.id) {
-    case "lid-hunter":
-      return "这一只对圆形硬物过分激动，连锅盖都可能被当成敌人";
-    case "shell-hate":
-      return "看见甲壳就不要命，队形会先于破甲崩溃";
-    case "shell-phobia":
-      return "它见了铁壳会绕得太开，攻坚因此变慢";
-    case "ethic-question":
-      return "训练中途停下来，似乎在想自己是不是勇者";
-    case "only-iron":
-      return "铁壳面前还像那么回事，看见软泥和毒雾就会愣住";
-    case "over-chase":
-      return "谁跑它追谁，潮水容易被一只逃兵撕开";
-    case "over-hold":
-      return "网是撒了，但常常拖不回仓库";
-    case "auto-spread":
-      return f.mixedPoison <= 2
-        ? "还没走进毒雾就会自己拉开"
-        : "它会躲毒，但这一次混编里仍有人没散开";
-    case "lead-shot":
-      return "它更愿意把网撒在对手将要走到的地方";
-    case "sharp-spot":
-      return f.rearRatio >= 0.5
-        ? "攻击几乎都在往甲壳接缝上送"
-        : "它想专啃接缝，验证场里却没有咬得很准";
-    case "last-mark":
-      return "倒下前会把弱点位置传给附近同伴";
-    default:
-      return mut.blurb.replace(/。+$/, "") || undefined;
-  }
-}
 
 function riskFromFacts(f: Facts): string | undefined {
   const mutRisk = f.mutations.find((m) => m.risk)?.risk;
@@ -569,4 +485,36 @@ function pct(v: number): string {
 
 function wholeSec(t: number): string {
   return String(Math.max(1, Math.round(t)));
+}
+
+function talkCtx(f: Facts): AffixTalkCtx {
+  return {
+    n: (id) => f.aff[id] ?? 0,
+    mixedPoison: f.mixedPoison,
+    casualties: f.casualties,
+    rearRatio: f.rearRatio,
+    crackTime: f.crackTime,
+    cracked: f.cracked,
+  };
+}
+
+function mutationNick(mut: Mutation, f: Facts): string[] {
+  return affixClause(mut.id, talkCtx(f)).nicks;
+}
+
+function mutationMarker(mut: Mutation, f: Facts): string {
+  return affixClause(mut.id, talkCtx(f)).marker;
+}
+
+function mutationClause(mut: Mutation, f: Facts): string | undefined {
+  return affixClause(mut.id, talkCtx(f)).clause;
+}
+
+function mergeAff(...xs: (Record<string, number> | undefined)[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const x of xs) {
+    if (!x) continue;
+    for (const [k, v] of Object.entries(x)) out[k] = (out[k] ?? 0) + v;
+  }
+  return out;
 }

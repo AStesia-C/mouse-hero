@@ -46,6 +46,8 @@ export interface EnemyDef {
   /** Rare variant name + what capturing it unlocks. */
   rareName?: string;
   rareNote?: string;
+  /** Bestiary page shown after the first live capture (or kill for uncapturables). */
+  dissect: string;
 }
 
 export const ROLE_DEFS: Record<MouseRole, RoleDef> = {
@@ -167,8 +169,9 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     color: "#3d4450",
     shell: "#6a7380",
     blurb: "正面几乎啃不动。甲壳在侧后变薄，那才是开罐的位置。",
+    dissect: "解剖备忘：甲壳在侧后只有正面的三分之一厚。接缝处有一圈软膜，咬对位置就像开罐头。",
     rareName: "金壳虫",
-    rareNote: "活捉后得到催化样本：更容易训出「接缝嗅觉」。",
+    rareNote: "活捉后得到催化样本：训练时更容易长出「铁颚」。",
   },
   slime: {
     kind: "slime",
@@ -189,8 +192,9 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     color: "#7ec8c0",
     shell: "#c8f0ea",
     blurb: "滑、快、没有固定正面。预判不到落点就会被它甩开。",
+    dissect: "解剖备忘：没有骨头，也没有固定的正面。它转向的速度比鼠快三倍，但跑直线时会留下一道可以预判的黏痕。",
     rareName: "闪光软泥",
-    rareNote: "活捉后得到催化样本：更容易训出「前置撒网」。",
+    rareNote: "活捉后得到催化样本：训练时更容易长出「滑溜」。",
   },
   frog: {
     kind: "frog",
@@ -211,6 +215,9 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     color: "#5aaa3e",
     shell: "#8fd46a",
     blurb: "定期吐出毒雾。扎堆冲进去的批次，会变成一锅绿色的汤。",
+    dissect: "解剖备忘：毒囊在下巴底下，吐一次要歇四秒多。四秒，够一支散开的潮水绕过去。",
+    rareName: "翡翠毒蛙",
+    rareNote: "活捉后得到催化样本：训练时更容易长出「抗毒皮」。",
   },
   wagon: {
     kind: "wagon",
@@ -231,6 +238,7 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     color: "#8a5a32",
     shell: "#c4a07a",
     blurb: "沿道路推进的移动目标。拦截靠预判，硬追只会吃尾尘。",
+    dissect: "解剖备忘：车里一半是奶酪，一半是更多奶酪。车夫没有找到。",
   },
   bomber: {
     kind: "bomber",
@@ -251,8 +259,9 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     color: "#c2553a",
     shell: "#f0a070",
     blurb: "走向鼠最密的地方。受重伤后引信点燃，一秒多之后连自己带周围一起炸开。",
+    dissect: "解剖备忘：囊壁在受重伤后开始升温，引信从点燃到炸开大约一秒半。活着的时候，它们自己也很怕挤。",
     rareName: "双囊爆虫",
-    rareNote: "活捉后得到催化样本：更容易训出「爆前翻滚」。",
+    rareNote: "活捉后得到催化样本：训练时才可能长出「鼓胀囊」。",
   },
   ant: {
     kind: "ant",
@@ -273,6 +282,7 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     color: "#3a2a24",
     shell: "#7a5a44",
     blurb: "单只很弱，但总是挑邻居最少的鼠下嘴。落单就是被分食。",
+    dissect: "解剖备忘：单只工蚁咬合力很弱，但它们靠气味判断谁落了单。三只以上挤在一起的鼠，在它们闻来像一块石头。",
   },
   crab: {
     kind: "crab",
@@ -293,8 +303,9 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     color: "#b4472f",
     shell: "#e07a52",
     blurb: "钳子一扫就是一片。挤在钳前的潮水只是在排队。",
+    dissect: "解剖备忘：钳子只能向前扫一个扇面。被三面围住时它不知道先转向哪一边，腹甲会露出来。",
     rareName: "白玉巨钳",
-    rareNote: "活捉后得到催化样本：更容易训出「叠罗汉」。",
+    rareNote: "活捉后得到催化样本：训练时才可能长出「钳形咬合」。",
   },
   tower: {
     kind: "tower",
@@ -315,6 +326,7 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     color: "#7a6a9a",
     shell: "#c8b8e8",
     blurb: "不会动，只会朝鼠最密的地方抛孢子弹。追着活物跑的潮水，会在塔下一直挨砸。",
+    dissect: "解剖备忘：塔基是一团菌根，砍断以后整座塔会自己塌掉。孢子弹总是飞向最密的地方。",
     structure: true,
   },
   queen: {
@@ -336,6 +348,9 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     color: "#3d4656",
     shell: "#8a9cb4",
     blurb: "会转身护住后背，定时召唤护卫，踩地震开挤在身边的鼠。后背的裂缝过一阵会重新封上。",
+    dissect: "解剖备忘：后背的裂缝会在八秒左右重新封上。召唤来的护卫都是它的孩子，它会为它们转身。",
+    rareName: "母后甲片",
+    rareNote: "击倒母后后拾到甲片（催化样本）：训练时才可能长出「母后甲片」。",
     boss: true,
   },
 };

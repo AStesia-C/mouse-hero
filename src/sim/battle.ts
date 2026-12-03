@@ -1,3 +1,4 @@
+import { AFFIX_BIT as AB, SYN_BIT as SB, affixBits, synergyBits } from "./affixes";
 import { ENEMY_DEFS, ROLE_DEFS } from "./catalog";
 import { dist, dist2, clamp, angleDiff, wrapAngle } from "./math";
 import { Rng } from "./rng";
@@ -72,6 +73,10 @@ export interface SimMouse {
   ground: number;
   /** Affix ids carried from the template (runtime effects live in the sim). */
   aff: readonly string[];
+  /** Affix bitmask (AFFIX_BIT) and synergy bitmask (SYN_BIT). */
+  af: number;
+  syn: number;
+  shoutT: number;
 }
 
 export interface SimEnemy {
@@ -183,6 +188,7 @@ export class BattleSim {
   readonly terrain: Terrain;
   private fusing: SimEnemy[] = [];
   private antsAlive = 0;
+  private gluttons = 0;
   private nextHazard = 1;
   private eventCd: Record<string, number> = {};
   private recent: BattleEvent[] = [];
@@ -391,7 +397,16 @@ export class BattleSim {
           pauseT: 0,
           ground: 0,
           aff: g.template.mutations.map((x) => x.id),
+          af: 0,
+          syn: 0,
+          shoutT: 0,
         };
+        const ids = m.aff;
+        m.af = affixBits(ids);
+        m.syn = synergyBits(ids);
+        if (m.af & AB.sprinter) { m.speed *= 1.25; m.hp *= 0.7; m.maxHp = m.hp; }
+        if (m.af & AB.glutton) { m.hp *= 1.08; m.maxHp = m.hp; }
+        if (m.af & AB.royalShell) m.speed *= 0.92;
         // Mutation tweaks already baked into weights/adapt of the template.
         this.mice.push(m);
         spawned++;
@@ -399,6 +414,7 @@ export class BattleSim {
       }
     }
     this.miceStart = spawned;
+    this.gluttons = this.mice.filter((m) => m.af & AB.glutton).length;
     this.layoutSpawn();
     if (!this.terrain.empty) for (const m of this.mice) this.terrain.resolve(m, m.radius + 2);
 
@@ -510,12 +526,41 @@ export class BattleSim {
       m.attacking = Math.max(0, m.attacking - dt);
       m.retarget -= dt;
       m.kiteT = Math.max(0, m.kiteT - dt);
+      m.shoutT = Math.max(0, m.shoutT - dt);
       m.ground = this.terrain.at(m.x, m.y);
       if (m.ground === 4) {
         m.hp -= 2.2 * dt;
         if (m.hp <= 0) {
           this.hurtMouse(m, 0.01, "bramble");
           continue;
+        }
+      }
+
+      if (m.af !== 0 && !this.retreat) {
+        if (m.pauseT > 0) {
+          m.pauseT -= dt;
+          m.vx *= 0.82;
+          m.vy *= 0.82;
+          this.integrate(m, dt);
+          continue;
+        }
+        if (m.af & AB.ethic && this.rng.next() < 0.035 * dt) {
+          m.pauseT = 1.6;
+          this.stats.pauses++;
+          this.bumpAff("ethic-question");
+          this.alert("think", "有一只停下来想了想", 0.9, m.x, m.y, "think");
+          continue;
+        }
+        if (m.af & AB.lidHunter && !this.terrain.empty && this.rng.next() < 0.9 * dt) {
+          const ax = m.x + Math.cos(m.facing) * 14;
+          const ay = m.y + Math.sin(m.facing) * 14;
+          if (this.terrain.isRock(ax, ay)) {
+            m.pauseT = 0.9;
+            this.stats.rockBites++;
+            this.bumpAff("lid-hunter");
+            this.alert("rockbite", "有几只在啃石头", 1.5, m.x, m.y, "nibble");
+            continue;
+          }
         }
       }
 
@@ -529,7 +574,14 @@ export class BattleSim {
       }
 
       if (m.retarget <= 0 || m.target < 0 || !this.enemyLive(m.target)) {
+        const prevT = m.target;
         m.target = this.pickTarget(m);
+        if (m.af & AB.overChase && prevT >= 0 && m.target !== prevT && this.enemyLive(prevT)) {
+          const nt = this.enemies[m.target];
+          const pt = this.enemies[prevT]!;
+          const fast = (e: SimEnemy) => Math.abs(e.vx) + Math.abs(e.vy) > 70;
+          if (nt && fast(nt) && !fast(pt) && nt.kind !== pt.kind) this.bumpAff("over-chase");
+        }
         m.retarget = 0.18 + this.rng.float(0, 0.12);
       }
 
@@ -611,7 +663,7 @@ export class BattleSim {
         const avoidR = h.r + 36 + w.danger * 40 + w.preSpread * 30;
         if (d < avoidR && d > 0.1) {
           const fall = (avoidR - d) / avoidR;
-          const k = 260 * (0.25 + w.danger) * fall * fall;
+          const k = 260 * (0.25 + w.danger) * fall * fall * (m.af & AB.shellHate && tgt0 && tgt0.traits.armor > 0.5 ? 0.2 : 1);
           fx += ((m.x - h.x) / d) * k;
           fy += ((m.y - h.y) / d) * k;
         }
@@ -623,7 +675,7 @@ export class BattleSim {
         const d = dist(m.x, m.y, b.x, b.y);
         const fleeR = blastR + 40;
         if (d < fleeR && d > 0.1) {
-          const k = 320 * (0.25 + w.kite * 1.1 + Math.max(0, m.adapt.blast) * 0.7) * ((fleeR - d) / fleeR);
+          const k = 320 * (0.25 + w.kite * 1.1 + Math.max(0, m.adapt.blast) * 0.7 + (m.af & AB.autoSpread ? 0.6 : 0)) * ((fleeR - d) / fleeR);
           fx += ((m.x - b.x) / d) * k;
           fy += ((m.y - b.y) / d) * k;
         }
@@ -854,6 +906,7 @@ export class BattleSim {
       m.kiteT = 0.18 + m.weights.kite * 0.42;
     }
     if (e.marked > 0.2) dmg *= 1 + e.marked * 0.25;
+    if (m.af !== 0) dmg = this.affixMelee(m, e, ang, mul, dmg);
     if (m.weights.capture > 0.4 && e.hp < e.maxHp * 0.38) {
       dmg *= 0.35; // hold the blade for a live capture
     }
@@ -874,7 +927,7 @@ export class BattleSim {
     const shelled = e.kind === "beetle" || e.kind === "queen";
     if (shelled && ang > Math.PI - e.rearCone) {
       this.stats.rearHits++;
-      e.crack += dmg * 0.65;
+      e.crack += dmg * (m.af & AB.sharpSpot ? 0.85 : 0.65);
       const need = e.kind === "queen" ? 0.09 : 0.18;
       if (!e.cracked && e.crack > e.maxHp * need && this.crackSkill(m) > 0.28) {
         e.cracked = true;
@@ -921,7 +974,11 @@ export class BattleSim {
       !e.structure && !e.boss && (this.stage.mode === "capture" || m.weights.capture > 0.45 || (e.rare && m.weights.capture > 0.2));
     if (canCapture) {
       const sizeMul = (e.traits.large > 0.5 ? 0.35 : 1) * (e.maxHp > 300 && e.hp > e.maxHp * 0.7 ? 0.35 : 1);
-      e.captureProg += (0.1 + m.weights.capture * 0.16 + (e.hp < e.maxHp * 0.7 ? 0.1 : 0)) * sizeMul;
+      e.captureProg += (0.1 + m.weights.capture * 0.16 + (e.hp < e.maxHp * 0.7 ? 0.1 : 0)) * sizeMul * (m.af & AB.overHold ? 0.5 : 1);
+      if (m.af & AB.overHold) {
+        e.netSlow = Math.min(0.95, e.netSlow + 0.15);
+        if (e.captureProg < 1) this.bumpAff("over-hold");
+      }
       if (e.hp < e.maxHp * 0.55 && m.weights.capture > 0.4) e.captureProg += 0.08;
     }
     this.stats.netsLanded++;
@@ -1183,7 +1240,7 @@ export class BattleSim {
         dmg *= nn < 3 ? 2.6 : nn < 6 ? 1.3 : 0.6;
         cause = "swarm";
       }
-      this.hurtMouse(m, dmg, cause);
+      this.hurtMouse(m, dmg, cause, e);
       if (e.kind === "beetle" || e.kind === "queen") {
         m.vx += fx * 70;
         m.vy += fy * 70;
@@ -1194,13 +1251,18 @@ export class BattleSim {
     if (hit > 0) e.cd = e.attackCd;
   }
 
-  private hurtMouse(m: SimMouse, dmg: number, cause: DeathCause): void {
+  private hurtMouse(m: SimMouse, dmg: number, cause: DeathCause, src?: SimEnemy): void {
     if (!m.alive) return;
+    if (m.af !== 0) {
+      dmg = this.affixHurt(m, dmg, cause);
+      if (dmg <= 0) return;
+    }
     m.hp -= dmg * (m.ground === 3 ? 0.85 : 1);
     m.flash = 0.14;
     if (m.hp <= 0) {
       m.alive = false;
       m.hp = 0;
+      if (m.af !== 0) this.affixDeath(m, src);
       this.stats.miceAlive = Math.max(0, this.stats.miceAlive - 1);
       this.stats.samplesFailure += 1;
       if (cause === "blast") this.stats.blastDeaths++;
@@ -1298,7 +1360,7 @@ export class BattleSim {
       m.vx += ((m.x - e.x) / dd) * 220 * k;
       m.vy += ((m.y - e.y) / dd) * 220 * k;
       const was = m.alive;
-      this.hurtMouse(m, 34 * k, "blast");
+      this.hurtMouse(m, 34 * k, "blast", e);
       if (was && !m.alive) killed++;
     }
     for (const o of this.enemies) {
@@ -1385,7 +1447,7 @@ export class BattleSim {
       m.vx += ((m.x - e.x) / dd) * knock;
       m.vy += ((m.y - e.y) / dd) * knock;
       const was = m.alive;
-      this.hurtMouse(m, kind === "stomp" ? 14 : e.damage, "sweep");
+      this.hurtMouse(m, kind === "stomp" ? 14 : e.damage, "sweep", e);
       if (was && !m.alive) killed++;
       hits++;
     }
@@ -1607,6 +1669,7 @@ export class BattleSim {
       this.alert("tower" + e.id, left > 0 ? `一座哨塔塌了，还剩 ${left} 座` : "最后一座哨塔塌了", 0, e.x, e.y, "structure");
     }
     if (e.boss && how === "kill") this.stats.bossKilled = true;
+    if (how === "kill" && this.gluttons > 0) this.feast(e);
     if (how === "capture") {
       e.captured = true;
       this.stats.captured++;
@@ -1650,6 +1713,7 @@ export class BattleSim {
       }
       if (e.fuse >= 0) d2 *= 6; // nobody sane runs at a lit fuse... mostly
       if (e.boss) d2 *= 0.85;
+      if (m.af & AB.overChase && Math.abs(e.vx) + Math.abs(e.vy) > 70) d2 *= 0.3;
       if (m.role === "record") d2 *= 0.9;
       if (d2 < bestS) {
         bestS = d2;
@@ -1874,6 +1938,129 @@ export class BattleSim {
     if (this.outcome === "victory") this.stats.cheeseLoot += 10;
   }
 
+  private bumpAff(id: string, n = 1): void {
+    this.stats.aff[id] = (this.stats.aff[id] ?? 0) + n;
+  }
+
+  /** Affix effects on an outgoing bite. */
+  private affixMelee(m: SimMouse, e: SimEnemy, ang: number, mul: number, dmg: number): number {
+    const af = m.af;
+    const shelled = e.traits.armor > 0.5;
+    const front = ang < e.frontCone;
+    if (af & AB.ironJaw && front && !e.structure) {
+      const floor = m.syn & SB.ironPincer && e.traits.large > 0.5 ? 0.6 : 0.4;
+      if (mul < floor) {
+        dmg *= floor / Math.max(0.02, mul);
+        this.bumpAff("iron-jaw");
+      }
+    }
+    if (af & AB.sharpSpot && shelled && ang > Math.PI - e.rearCone) {
+      dmg *= 1.2;
+      this.bumpAff("sharp-spot");
+    }
+    if (af & AB.pincer && e.traits.large > 0.5 && !front) {
+      dmg *= 1.35;
+      this.bumpAff("pincer");
+    }
+    if (af & AB.shellHate && shelled) {
+      dmg *= 1.3;
+      this.bumpAff("shell-hate");
+    }
+    if (af & AB.shellPhobia && shelled && !e.cracked) dmg *= 0.4;
+    if (af & AB.onlyIron && !shelled) {
+      dmg *= 0.7;
+      this.bumpAff("only-iron");
+    }
+    return dmg;
+  }
+
+  /** Affix effects on incoming damage; returns the damage that lands. */
+  private affixHurt(m: SimMouse, dmg: number, cause: DeathCause): number {
+    const af = m.af;
+    if (af & AB.slick && (cause === "bite" || cause === "sweep" || cause === "swarm")) {
+      if (this.rng.next() < (m.syn & SB.slipRun ? 0.33 : 0.22)) {
+        this.bumpAff("slick");
+        this.alert("slick", "滑开了", 1.2, m.x, m.y, "dodge");
+        return 0;
+      }
+    }
+    if (af & AB.toxinSkin && cause === "poison") {
+      const k = m.syn & SB.cleanLung ? 0.3 : 0.45;
+      this.bumpAff("toxin-skin", dmg * (1 - k));
+      dmg *= k;
+    }
+    if (af & AB.royalShell) {
+      this.bumpAff("royal-shell", dmg * 0.2);
+      dmg *= 0.8;
+    }
+    if (af & AB.loud && m.shoutT <= 0 && cause !== "poison" && cause !== "bramble") {
+      m.shoutT = 1.2;
+      this.shout(m, 34, 110);
+      this.bumpAff("loud");
+      this.alert("loud", "吱——！", 1.4, m.x, m.y, "scream");
+    }
+    return dmg;
+  }
+
+  private shout(m: SimMouse, r: number, push: number): void {
+    const n = Math.min(24, this.mouseHash.query(m.x, m.y, r, m.id, this.nb));
+    for (let i = 0; i < n; i++) {
+      const o = this.mice[this.nb[i]!]!;
+      if (!o.alive) continue;
+      const dx = o.x - m.x;
+      const dy = o.y - m.y;
+      const d = Math.hypot(dx, dy) || 1;
+      o.vx += (dx / d) * push;
+      o.vy += (dy / d) * push;
+    }
+  }
+
+  private affixDeath(m: SimMouse, src?: SimEnemy): void {
+    if (m.af & AB.lastMark && src && src.alive) {
+      src.marked = Math.min(1.4, src.marked + 0.3);
+      this.stats.lastMarks++;
+      this.bumpAff("last-mark");
+      if (m.syn & SB.seamRelay && src.traits.armor > 0.5) src.crack += src.maxHp * 0.02;
+    }
+    if (m.af & AB.blastSac) {
+      this.bumpAff("blast-sac");
+      this.alert("sac" + (this.stats.aff["blast-sac"] ?? 0) % 6, "鼓胀囊炸开了", 0.25, m.x, m.y, "pop");
+      if (m.syn & SB.screamBomb) this.shout(m, 40, 160);
+      else {
+        const n = Math.min(8, this.mouseHash.query(m.x, m.y, 22, m.id, this.nb));
+        for (let i = 0; i < n; i++) {
+          const o = this.mice[this.nb[i]!]!;
+          if (o.alive && !(o.af & AB.blastSac)) this.hurtMouse(o, 3, "blast");
+        }
+      }
+      for (const e of this.enemies) {
+        if (!e.alive || e.captured || e.escaped) continue;
+        if (dist2(m.x, m.y, e.x, e.y) < (e.radius + 38) * (e.radius + 38)) {
+          e.hp -= 40;
+          if (e.kind === "bomber") this.lightFuse(e);
+          else if (e.hp <= 0) this.killEnemy(e, "kill");
+        }
+      }
+    }
+  }
+
+  /** Gluttons near a fresh kill stop to nibble. */
+  private feast(e: SimEnemy): void {
+    const n = Math.min(BIG_CAP, this.mouseHash.query(e.x, e.y, 90, -1, this.nbBig));
+    let any = 0;
+    for (let i = 0; i < n; i++) {
+      const m = this.mice[this.nbBig[i]!]!;
+      if (!m.alive || !(m.af & AB.glutton) || m.pauseT > 0) continue;
+      m.pauseT = m.syn & SB.dinnerThought ? 3 : 1.5;
+      if (m.syn & SB.dinnerThought) this.stats.pauses++;
+      any++;
+    }
+    if (any) {
+      this.bumpAff("glutton", any);
+      this.alert("feast", `${any} 只停下来啃残骸`, 2, e.x, e.y, "nibble");
+    }
+  }
+
   private alert(
     key: string,
     text: string,
@@ -1921,6 +2108,7 @@ function emptyStats(): BattleStats {
     rareCaptured: 0,
     rockBites: 0,
     pauses: 0,
+    aff: {},
     lastMarks: 0,
     bossKilled: false,
     byKind: {},

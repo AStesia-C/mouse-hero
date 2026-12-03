@@ -25,6 +25,8 @@ export interface ValResult {
   enemies: number;
   /** Lowest remaining hp fraction among large targets (1 = untouched). */
   largeHp: number;
+  /** Affix fact counters from this run. */
+  aff?: Record<string, number>;
 }
 
 export type ValField = "armor" | "mixed" | "capture" | "speed" | "blast" | "swarm" | "large" | "structure";
@@ -224,6 +226,7 @@ export function runValidation(template: Template, kind: ValField, seed: number):
     structures: st.structuresDestroyed,
     structuresTotal: st.structuresTotal,
     enemies: st.enemiesStart,
+    aff: { ...st.aff },
     largeHp: sim.enemies.filter((e) => e.traits.large > 0.5).reduce((m, e) => Math.min(m, e.alive ? e.hp / e.maxHp : 0), 1),
   };
 }

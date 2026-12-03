@@ -1,3 +1,4 @@
+import { affixFact, synergiesOf } from "./affixes";
 import type { SampleStack, TrainGoal, MouseRole } from "./types";
 import { GOAL_LABEL, ROLE_LABEL, TRAIT_LABEL } from "./types";
 import { dominantTraits } from "./traits";
@@ -48,7 +49,7 @@ export function buildReport(cfg: TrainConfig, out: TrainOutput, serial: number):
   const best = ranked[0]!;
   const second = ranked[1];
   const mutants = ranked
-    .filter((c) => c.template.mutations.some((m) => m.kind === "weird" || m.kind === "negative") || c.template.origin === "mutant")
+    .filter((c) => c.template.mutations.some((m) => (m.kind === "weird" || m.kind === "negative") && (c.template.fresh ?? []).includes(m.id)))
     .slice(0, 2);
 
   const cull = summarizeCull(ranked);
@@ -97,6 +98,20 @@ function viewOf(rec: CandidateRecord, cfg: TrainConfig): CandidateView {
       lines.push(`活体拖拽：捕获 ${rec.capture.captured}，误杀 ${Math.max(0, rec.capture.killed - rec.capture.captured)}`);
     }
     lines.push(`自身损耗：${Math.round(a.casualties * 100)}%`);
+  }
+  if (t.mutations.length) {
+    const fresh = t.fresh ?? [];
+    const names = t.mutations.map((m) => (fresh.includes(m.id) ? `${m.name}（新）` : m.name));
+    const syn = synergiesOf(t.mutations.map((m) => m.id)).map((x) => `「${x.name}」`);
+    lines.push(`词条：${names.join("、")}${syn.length ? `　组合 ${syn.join("")}` : ""}`);
+    const facts: string[] = [];
+    for (const m of t.mutations) {
+      const merged: Record<string, number> = {};
+      for (const r of [rec.armor, rec.mixed, rec.capture]) for (const [k, v] of Object.entries(r?.aff ?? {})) merged[k] = (merged[k] ?? 0) + v;
+      const f = affixFact(m.id, merged);
+      if (f) facts.push(f);
+    }
+    if (facts.length) lines.push(`词条实测：${facts.join("，")}`);
   }
   if (s?.notes.length) {
     for (const n of s.notes.slice(0, 2)) lines.push(n);
@@ -175,7 +190,7 @@ function riskOf(best: CandidateRecord, cfg: TrainConfig, all: CandidateRecord[])
   const extra = defaultRisk(best, cfg);
   if (extra && !parts.includes(extra)) parts.push(extra);
   if (cfg.highRisk) parts.push("本炉开启了高风险变异，异常行为比例偏高，保存前请看清备注");
-  const ethic = all.some((c) => c.template.mutations.some((m) => m.id === "ethic-question"));
+  const ethic = all.some((c) => (c.template.fresh ?? []).includes("ethic-question"));
   if (ethic && parts.length === 0) parts.push("有一只候选在训练中途提出了疑问，已被单列");
   return parts.join("。") || "未见需要单独示警的风险。仍建议保留失败记录，以备下次对照。";
 }
@@ -217,9 +232,10 @@ function summarizeCull(all: CandidateRecord[]): string[] {
     } else {
       for (const n of a.notes) if (FIELD_FAIL.has(n)) fieldFails[n] = (fieldFails[n] ?? 0) + 1;
     }
-    if (c.template.mutations.some((m) => m.id === "lid-hunter" || m.id === "only-iron")) misid++;
-    if (c.template.mutations.some((m) => m.id === "shell-phobia")) phobia++;
-    if (c.template.mutations.some((m) => m.id === "ethic-question")) ethic++;
+    const fresh = c.template.fresh ?? [];
+    if (fresh.includes("lid-hunter") || fresh.includes("only-iron")) misid++;
+    if (fresh.includes("shell-phobia")) phobia++;
+    if (fresh.includes("ethic-question")) ethic++;
     if ((a.poisonDeaths ?? 0) > 6 || (c.mixed?.poisonDeaths ?? 0) > 6) cluster++;
   }
   const lines = formatCull({ teeth, misid, phobia, ethic, cluster });

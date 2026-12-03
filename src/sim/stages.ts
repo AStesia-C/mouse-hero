@@ -42,7 +42,7 @@ export const STAGES: StageDef[] = [
     seed: 2217,
     enemies: [
       { kind: "beetle", count: 8, spread: 360 },
-      { kind: "frog", count: 4, spread: 140 },
+      { kind: "frog", count: 4, spread: 140, rare: 0.25 },
       { kind: "slime", count: 5, spread: 200 },
     ],
     suggestedTotal: 480,
@@ -206,7 +206,7 @@ export const STAGES: StageDef[] = [
       { kind: "bomber", count: 3, spread: 300, x: 1480 },
       { kind: "ant", count: 20, x: 1950, y: 750, spread: 120 },
       { kind: "crab", count: 1, spread: 10, x: 1800 },
-      { kind: "frog", count: 2, spread: 220, x: 1600 },
+      { kind: "frog", count: 2, spread: 220, x: 1600, rare: 0.3 },
     ],
     suggestedTotal: 500,
     timeLimit: 120,

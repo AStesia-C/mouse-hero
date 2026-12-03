@@ -10,7 +10,7 @@ import { Rng, hashString } from "./rng";
 import { clampTraits, clampWeights, copyTraits, copyWeights } from "./traits";
 import { weightedTraits } from "./samples";
 import { cloneTemplate, nextId, stockTemplate } from "./templates";
-import { MUTATION_LIBRARY } from "./flavor";
+import { AFFIXES, AFFIX_BY_ID, MAX_AFFIXES, catalystAffix, conflictsWith, toMutation } from "./affixes";
 import { combineScores, primaryKindsFromSamples, runValidation } from "./validate";
 import type { ValField, ValResult } from "./validate";
 
@@ -57,7 +57,7 @@ function mutateOne(cfg: TrainConfig, target: TraitVec, rng: Rng, index: number):
   const goal = cfg.goal;
   const base = cfg.base;
   const adapt = copyTraits(base.adapt);
-  const push = cfg.highRisk ? 0.85 : 0.7;
+  const push = (cfg.highRisk ? 0.85 : 0.7) * (0.75 + 0.4 * sampleFreshness(cfg.samples));
   adapt.armor += target.armor * push + rng.gaussian(0, 0.14 * risk);
   adapt.speed += target.speed * push + rng.gaussian(0, 0.14 * risk);
   adapt.soft += target.soft * push + rng.gaussian(0, 0.12 * risk);
@@ -106,17 +106,7 @@ function mutateOne(cfg: TrainConfig, target: TraitVec, rng: Rng, index: number):
     w.seek -= 0.08;
   }
 
-  const mutations: Mutation[] = [];
-  const mutChance = cfg.highRisk ? 0.28 : 0.1;
-  if (rng.chance(mutChance)) {
-    const pool = MUTATION_LIBRARY.filter((m) => {
-      if (m.id === "ethic-question") return rng.chance(0.2);
-      return true;
-    });
-    const mut = { ...rng.pick(pool) };
-    mutations.push(mut);
-    applyMutation(w, adapt, mut);
-  }
+  const { mutations, fresh } = rollAffixes(cfg, rng, w, adapt);
 
   // A few duds always exist so the report has a graveyard
   if (rng.chance(0.08 * risk)) {
@@ -135,74 +125,94 @@ function mutateOne(cfg: TrainConfig, target: TraitVec, rng: Rng, index: number):
     adapt: clampedA,
     weights: clampedW,
     mutations,
+    fresh,
+    lineage: lineageOf(base),
+    fusedFrom: undefined,
     origin: mutations.some((m) => m.kind === "weird") ? "mutant" : "trained",
     candidateIndex: index,
-    notes: mutations[0]?.blurb,
+    notes: (fresh.length ? AFFIX_BY_ID[fresh[0]!]?.blurb : undefined) ?? base.notes,
   });
 }
 
-function applyMutation(w: BoidWeights, adapt: TraitVec, mut: Mutation): void {
-  switch (mut.id) {
-    case "sharp-spot":
-      w.weakspot += 0.45;
-      adapt.weakspot += 0.25;
-      break;
-    case "last-mark":
-      w.weakspot += 0.15;
-      w.cohesion += 0.1;
-      break;
-    case "auto-spread":
-      w.preSpread += 0.55;
-      w.danger += 0.4;
-      w.separation += 0.2;
-      break;
-    case "lead-shot":
-      w.intercept += 0.55;
-      adapt.speed += 0.2;
-      adapt.mobile += 0.15;
-      break;
-    case "lid-hunter":
-      adapt.armor += 0.3;
-      w.seek += 0.25;
-      w.cohesion -= 0.15;
-      break;
-    case "shell-hate":
-      adapt.armor += 0.4;
-      w.flank += 0.3;
-      w.seek += 0.3;
-      w.alignment -= 0.4;
-      w.cohesion -= 0.4;
-      break;
-    case "over-chase":
-      w.intercept += 0.3;
-      w.seek += 0.4;
-      w.cohesion -= 0.35;
-      w.alignment -= 0.2;
-      break;
-    case "shell-phobia":
-      w.flank += 0.6;
-      w.seek -= 0.25;
-      adapt.armor -= 0.1;
-      break;
-    case "over-hold":
-      w.capture += 0.6;
-      w.seek -= 0.2;
-      break;
-    case "ethic-question":
-      w.seek -= 0.15;
-      w.alignment -= 0.1;
-      break;
-    case "only-iron":
-      adapt.armor += 0.35;
-      adapt.speed -= 0.2;
-      adapt.toxic -= 0.25;
-      adapt.soft -= 0.2;
-      w.danger -= 0.15;
-      w.flank += 0.2;
-      break;
-  }
+export function lineageOf(base: Template): string[] {
+  const prev = base.lineage ?? [];
+  if (base.origin === "stock") return prev.slice(0, 5);
+  return [base.name, ...prev].slice(0, 5);
 }
 
+/** Catalyst affixes made likelier by rare stacks in the training set. */
+export function catalystsIn(samples: SampleStack[]): { id: string; boost: number }[] {
+  const out: { id: string; boost: number }[] = [];
+  for (const s of samples) {
+    if (!s.rare) continue;
+    const def = catalystAffix(s.enemy);
+    if (!def) continue;
+    const boost = Math.min(0.5, 0.22 + 0.08 * s.count);
+    const hit = out.find((o) => o.id === def.id);
+    if (hit) hit.boost = Math.max(hit.boost, boost);
+    else out.push({ id: def.id, boost });
+  }
+  return out;
+}
+
+/**
+ * Inherit the base template's affixes (each can be lost), maybe roll new ones,
+ * resolve conflicts (newer wins) and cap the count. Weight shifts apply only
+ * to newly gained affixes; inherited ones are already baked into the base.
+ */
+function rollAffixes(cfg: TrainConfig, rng: Rng, w: BoidWeights, adapt: TraitVec): { mutations: Mutation[]; fresh: string[] } {
+  const keep: string[] = [];
+  for (const m of cfg.base.mutations) {
+    const def = AFFIX_BY_ID[m.id];
+    if (!def) continue;
+    const p = def.kind === "negative" ? 0.85 : def.kind === "weird" ? 0.72 : 0.8;
+    if (rng.chance(p)) keep.push(def.id);
+  }
+  const fresh: string[] = [];
+  const add = (id: string) => {
+    if (keep.includes(id) || fresh.includes(id)) return;
+    for (const list of [keep, fresh]) {
+      for (let i = list.length - 1; i >= 0; i--) if (conflictsWith(list[i]!, id)) list.splice(i, 1);
+    }
+    fresh.push(id);
+  };
+  for (const c of catalystsIn(cfg.samples)) {
+    if (rng.chance(c.boost)) add(c.id);
+  }
+  const mutChance = cfg.highRisk ? 0.3 : 0.11;
+  if (rng.chance(mutChance)) {
+    const pool = AFFIXES.filter((a) => !a.catalystOnly && !keep.includes(a.id) && !fresh.includes(a.id));
+    const total = pool.reduce((s, a) => s + a.weight * (cfg.highRisk && a.kind !== "positive" ? 1.4 : 1), 0);
+    let r = rng.next() * total;
+    for (const a of pool) {
+      r -= a.weight * (cfg.highRisk && a.kind !== "positive" ? 1.4 : 1);
+      if (r <= 0) {
+        add(a.id);
+        break;
+      }
+    }
+  }
+  let ids = [...keep, ...fresh];
+  while (ids.length > MAX_AFFIXES) {
+    // Overflow pushes out the oldest inherited affix first.
+    const drop = ids.find((id) => keep.includes(id)) ?? ids[0]!;
+    ids = ids.filter((x) => x !== drop);
+  }
+  const freshKept = fresh.filter((id) => ids.includes(id));
+  for (const id of freshKept) AFFIX_BY_ID[id]?.shift?.(w, adapt);
+  return { mutations: ids.map((id) => toMutation(AFFIX_BY_ID[id]!)), fresh: freshKept };
+}
+
+/** Mean sample quality, count-weighted: stale samples train weaker. */
+export function sampleFreshness(samples: SampleStack[]): number {
+  let q = 0;
+  let n = 0;
+  for (const s of samples) {
+    q += s.quality * s.count;
+    n += s.count;
+  }
+  return n > 0 ? q / n : 0.6;
+}
 
 /**
  * Evaluate a list of already-generated candidates.
@@ -241,7 +251,7 @@ export function evaluateCandidates(
   const extraN = Math.min(24, Math.max(8, Math.round(candidates.length * 0.1)));
   for (let i = 0; i < records.length; i++) {
     const r = records[i]!;
-    const isMut = r.template.mutations.length > 0 || r.template.origin === "mutant";
+    const isMut = (r.template.fresh?.length ?? 0) > 0 || r.template.origin === "mutant";
     if (i < extraN || isMut) {
       r.mixed = runValidation(r.template, "mixed", seed + 9000 + i);
       if (cfg.goal === "capture" || r.template.role === "net") {

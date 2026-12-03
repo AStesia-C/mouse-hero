@@ -21,17 +21,14 @@ function nodeExists(id: string): boolean {
   return STAGES.some((s) => s.id === id);
 }
 import { stockTemplate, allStock, referenceFlankSword } from "../sim/templates";
-import { stacksFromBattle } from "../sim/samples";
+import { stacksFromBattle, makeRareStack } from "../sim/samples";
 import { generateCandidates, evaluateCandidates, type TrainConfig } from "../sim/training";
 import { buildReport, type ReportCard } from "../sim/report";
 import type { BattleEvent, CommandKind, MouseRole, StageDef, Template, TrainGoal } from "../sim/types";
 import { ENEMY_LABEL, GOAL_LABEL, MODE_LABEL, ROLE_LABEL, SAMPLE_LABEL } from "../sim/types";
 import { el, clear, fmt } from "../ui/dom";
 import {
-  ARCHIVE_SIZE,
   DEFAULT_MIX,
-  MAX_DEPLOY_TEMPLATES,
-  MAX_MICE,
   addSamples,
   deployCost,
   findTemplate,
@@ -43,10 +40,43 @@ import {
   hasSave,
   clearSave,
   recordResult,
+  refreshUnlocks as refreshUnlocksPublic,
   type Campaign,
 } from "./state";
 import { campaignMap, defaultNode, nodeDetail } from "./mapView";
+import {
+  FACILITIES,
+  FUSION_COST,
+  allowedFields,
+  archiveSize,
+  canFuse,
+  canUpgrade,
+  candidateOptions,
+  consumeSamples,
+  consumptionPlan,
+  decayLibrary,
+  decayRate,
+  dissected,
+  fuse,
+  level,
+  maxMice,
+  maxTemplates,
+  missingFieldFor,
+  recordBestiary,
+  upgrade,
+  upgradeCost,
+  type FacilityId,
+} from "./lab";
+import { AFFIX_BY_ID, affixFact, catalystAffix, synergiesOf } from "../sim/affixes";
+import { ENEMY_DEFS } from "../sim/catalog";
+import { runValidation } from "../sim/validate";
+import type { EnemyKind } from "../sim/types";
 import type { WorkerDone, WorkerError, WorkerProgress, WorkerTrainRequest } from "../workers/trainWorker";
+
+const TRAIT_WORD: Record<string, string> = {
+  armor: "甲壳", speed: "高速", soft: "柔体", toxic: "毒性", mobile: "移动", weakspot: "弱点",
+  blast: "爆炸", large: "大型", swarm: "群居", structure: "结构",
+};
 
 type Screen =
   | "title"
@@ -70,7 +100,13 @@ export class GameApp {
   private awaitingNet = false;
   private lastStage: StageDef | null = null;
   private lastSim: BattleSim | null = null;
-  private baseTab: "samples" | "furnace" | "archive" | "workshop" | "reports" = "furnace";
+  private baseTab: "samples" | "furnace" | "archive" | "workshop" | "reports" | "lab" | "bestiary" = "furnace";
+  private fusePick: string[] = [];
+  private fuseResult: { child: Template; lines: string[] } | null = null;
+  private spoilNote = "";
+  private baseNote = "";
+  private seenMinor = new Set<string>();
+  private iconCache: Record<string, string> = {};
   private trainDraft: {
     role: MouseRole;
     templateId: string;
@@ -208,10 +244,20 @@ export class GameApp {
     this.lastStage = stage;
     void free;
     this.logLines = [];
+    this.seenMinor.clear();
     this.awaitingNet = false;
     const seed = stage.seed + (this.campaign.flags.firstBattleDone ? 3 : 0);
-    const sim = new BattleSim({ stage, deploy, seed });
+    const sim = new BattleSim({ stage, deploy, seed, maxMice: Math.max(512, maxMice(this.campaign)) });
     this.lastSim = sim;
+    this.spoilNote = "";
+    if (!stage.tutorialLoss && !stage.id.startsWith("preview")) {
+      this.campaign.sorties += 1;
+      const before = this.campaign.library.filter((s) => !s.rare).length;
+      const lost = decayLibrary(this.campaign);
+      if (before > 0) {
+        this.spoilNote = `出征期间样本库质量 -${Math.round(decayRate(this.campaign) * 100)}%${lost ? `，${lost} 叠样本彻底变质被清掉` : ""}（冷库 ${level(this.campaign, "cold")} 级）。`;
+      }
+    }
     this.screen = "battle";
     this.coach = stage.tutorialLoss
       ? "潮水会自己冲上去。先看它们怎么撞上甲壳。三个指令只是应急，不是胜负手。"
@@ -366,6 +412,11 @@ export class GameApp {
   }
 
   private onBattleEvent(ev: BattleEvent): void {
+    const minor = ev.kind === "think" || ev.kind === "nibble" || ev.kind === "dodge" || ev.kind === "scream" || ev.kind === "pop";
+    if (minor) {
+      if (this.seenMinor.has(ev.kind)) return;
+      this.seenMinor.add(ev.kind);
+    }
     this.log(ev.text);
     if (ev.kind === "shellCrack") this.coach = ev.text.includes("巨钳") ? "被围住的巨钳转不过身。围，比挤更管用。" : "侧后的壳裂了。这就是训练要找的裂缝。";
     else if (ev.kind === "blast" && ev.text.includes("带走")) this.coach = "爆炸只奖励挤在一起的批次。带爆炸样本回炉，它们会学会咬一口就退。";
@@ -399,6 +450,15 @@ export class GameApp {
     if (first) this.campaign.flags.firstBattleDone = true;
     if (stage.id === "iron-hill-rematch" && sim.outcome === "victory") this.campaign.flags.rematchDone = true;
     const reward = recordResult(this.campaign, stage.id, sim.outcome === "victory");
+    const firsts = recordBestiary(
+      this.campaign,
+      stage.name,
+      sim.enemies.map((e) => ({ kind: e.kind, rare: e.rare })),
+      st.byKind,
+      st.rareKinds,
+      st.bossKilled,
+    );
+    const affLines = this.affixDebrief(deploy, st.aff);
     this.persist();
     const extraStats: HTMLElement[] = [];
     if (st.blastDeaths) extraStats.push(stat("被炸飞", fmt(st.blastDeaths)));
@@ -438,6 +498,9 @@ export class GameApp {
         ),
         reward ? el("p", { class: "note reward", text: `首次通关：奶酪 +${reward.cheese}，生物质 +${reward.biomass}（${reward.note}）。` }) : null,
         el("p", { class: "note", text: `入库：${incoming.map((s) => `${s.label} ×${s.count}`).join("，") || "无"}。奶酪 +${st.cheeseLoot}，生物质 +${st.biomassLoot}。` }),
+        affLines.length ? el("div", { class: "aff-debrief" }, el("b", { text: "词条实况　" }), el("span", { text: affLines.join("；") })) : null,
+        firsts.length ? el("p", { class: "note reward", text: `图鉴新页：${firsts.map((k) => ENEMY_LABEL[k]).join("、")}。去「图鉴」看解剖备忘。` }) : null,
+        this.spoilNote ? el("p", { class: "note", text: this.spoilNote }) : null,
         this.compareLine(sim, stage, deploy),
         el("div", { class: "row" }, this.btn(first ? "回炉，用失败训练它们" : "返回基地", () => {
           if (first) {
@@ -547,6 +610,60 @@ export class GameApp {
         ];
         this.startStage(getStage(id), deploy, true, false);
       },
+      populate: () => {
+        // Build a believable mid-campaign save from real headless runs.
+
+        const runs: [string, string | undefined][] = [["iron-hill", undefined], ["catch-pasture", undefined], ["gold-hunt", undefined], ["dusk-mix", "mixed"], ["bomb-greenhouse", "blast"], ["crab-estuary", "large"], ["ant-pass", "swarm"]];
+        for (const [id, field] of runs) {
+          const st = getStage(id);
+          const total = st.suggestedTotal;
+          const sim = new BattleSim({
+            stage: st, seed: st.seed + 5, headless: true,
+            deploy: [
+              { template: debugSword(field), count: Math.round(total * 0.6) },
+              { template: stockTemplate("shield"), count: Math.round(total * 0.15) },
+              { template: stockTemplate("net"), count: Math.round(total * 0.2) },
+              { template: stockTemplate("record"), count: Math.round(total * 0.05) },
+            ],
+          });
+          while (sim.outcome === "running") sim.step(1 / 20);
+          const kinds = [...new Set(sim.enemies.map((e) => e.kind))];
+          this.campaign = addSamples(this.campaign, stacksFromBattle(st, sim.stats, kinds));
+          recordBestiary(this.campaign, st.name, sim.enemies.map((e) => ({ kind: e.kind, rare: e.rare })), sim.stats.byKind, sim.stats.rareKinds, sim.stats.bossKilled);
+          recordResult(this.campaign, id, sim.outcome === "victory");
+        }
+        if (!this.campaign.library.some((s) => s.rare)) this.campaign = addSamples(this.campaign, [makeRareStack("beetle", 1, "gold-hunt")]);
+        const cc = this.campaign;
+        cc.lab.field = 2;
+        cc.lab.cold = 2;
+        cc.biomass = 160;
+        cc.cheese = 260;
+        const samples = cc.library.filter((s) => s.enemy === "beetle" || s.rare);
+        const cfg: TrainConfig = { base: stockTemplate("sword"), samples, goal: "specialize", highRisk: true, count: 64, seed: 99, serial: 14, fields: allowedFields(cc) };
+        const out = evaluateCandidates(cfg, generateCandidates(cfg));
+        const rep = buildReport(cfg, out, 14);
+        const picks = out.candidates.filter((x) => x.template.mutations.length).slice(0, 3).map((x) => x.template);
+        picks.forEach((tp, i) => { cc.archive[i] = tp; });
+        const cfg2: TrainConfig = { ...cfg, base: picks[0] ?? stockTemplate("sword"), seed: 100, serial: 15 };
+        const out2 = evaluateCandidates(cfg2, generateCandidates(cfg2));
+        const rep2 = buildReport(cfg2, out2, 15);
+        cc.archive[3] = out2.candidates[0]!.template;
+        cc.reports = [rep2, rep];
+        cc.lastReport = rep2;
+        cc.lastTemplates = out2.candidates.slice(0, 24).map((x) => x.template);
+        cc.flags.firstBattleDone = cc.flags.firstTrainDone = cc.flags.rematchDone = true;
+        refreshUnlocksPublic(cc);
+        this.campaign = cc;
+        this.persist();
+      },
+      fusePick: (a: number, b: number) => {
+        const x = this.campaign.archive[a];
+        const y = this.campaign.archive[b];
+        if (x && y) this.fusePick = [x.id, y.id];
+        this.baseTab = "archive";
+        this.showBase();
+      },
+      doFuse: () => this.doFuse(),
       speed: (k: number) => {
         if (this.scene) (this.scene as unknown as { stepDt: number }).stepDt = (1 / 30) * k;
       },
@@ -559,6 +676,11 @@ export class GameApp {
 
   private showBase(): void {
     this.screen = "base";
+    if (this.campaign.flags.firstBattleDone && this.campaign.cheese < 30) {
+      // The canteen never lets the project starve outright.
+      this.campaign.cheese += 30;
+      this.baseNote = "食堂把剩下的奶酪边角送了过来：奶酪 +30。";
+    }
     this.ambientField();
     openStages(this.campaign);
     this.persist();
@@ -569,6 +691,8 @@ export class GameApp {
         this.navBtn("archive", "模板档案"),
         this.navBtn("workshop", "复制车间"),
         this.navBtn("reports", "训练报表"),
+        this.navBtn("lab", "设施"),
+        this.navBtn("bestiary", "图鉴"),
       );
       const work = el("div", { class: "work" }, this.basePanel());
       return el("div", { class: "base" },
@@ -580,9 +704,11 @@ export class GameApp {
           el("div", { class: "res" },
             el("span", { text: "奶酪 " }, el("b", { text: fmt(this.campaign.cheese) })),
             el("span", { text: "生物质 " }, el("b", { text: fmt(this.campaign.biomass) })),
-            el("span", { text: `档案 ${this.campaign.archive.filter(Boolean).length}/${ARCHIVE_SIZE}` }),
+            el("span", { text: `档案 ${this.campaign.archive.filter(Boolean).length}/${archiveSize(this.campaign)}` }),
           ),
         ),
+        this.burrow(),
+        this.baseNote ? el("div", { class: "base-note", text: this.baseNote }) : null,
         el("div", { class: "base-body" }, nav, work),
       );
     });
@@ -591,6 +717,7 @@ export class GameApp {
   private navBtn(id: typeof this.baseTab, label: string): HTMLButtonElement {
     const b = el("button", { class: this.baseTab === id ? "active" : "" }, label) as HTMLButtonElement;
     b.addEventListener("click", () => {
+      this.baseNote = "";
       this.baseTab = id;
       this.showBase();
     });
@@ -609,16 +736,22 @@ export class GameApp {
         return this.workshopPanel();
       case "reports":
         return this.reportsPanel();
+      case "lab":
+        return this.labPanel();
+      case "bestiary":
+        return this.bestiaryPanel();
     }
   }
 
   private samplesPanel(): HTMLElement {
     const items = this.campaign.library.length
       ? this.campaign.library.map((s) =>
-          el("div", { class: "list-item" },
+          el("div", { class: `list-item${s.rare ? " rare" : ""}` },
             el("div", {},
               el("div", { text: s.label }),
-              el("div", { class: "meta", text: `质量 ${Math.round(s.quality * 100)}% · ${s.sourceStage ?? "未知来源"}` }),
+              el("div", { class: "meta", text: s.rare
+                ? `催化样本 · 不会变质 · 训练时让「${catalystAffix(s.enemy)?.name ?? "?"}」更容易出现`
+                : `质量 ${Math.round(s.quality * 100)}% · ${s.sourceStage ?? "未知来源"}` }),
             ),
             el("div", { text: `×${s.count}` }),
           ),
@@ -626,7 +759,7 @@ export class GameApp {
       : [el("p", { class: "note", text: "库里还没有样本。先出征，把咬过的、失败的、活捉的带回来。" })];
     return el("div", { class: "panel" },
       el("h3", { text: "怪物样本库" }),
-      el("p", { class: "note", text: "见过、打过、被击败、活体捕获，是四种不同的数据。活体最金贵，失败记录则专门教它们不要再把牙齿送上正面。" }),
+      el("p", { class: "note", text: `见过、打过、被击败、活体捕获，是四种不同的数据。活体最金贵，失败记录则专门教它们不要再把牙齿送上正面。每次出征样本会变质 ${Math.round(decayRate(this.campaign) * 100)}%，每炉训练会吃掉所选样本的四分之一；稀有活体是催化样本，不变质，每炉用掉一只。` }),
       el("div", { class: "list" }, ...items),
     );
   }
@@ -662,10 +795,12 @@ export class GameApp {
     const slist = el("div", { class: "list" });
     for (const s of c.library) {
       const on = this.trainDraft.sampleIds.includes(s.id);
-      const item = el("div", { class: `list-item${on ? " selected" : ""}` },
+      const item = el("div", { class: `list-item${on ? " selected" : ""}${s.rare ? " rare" : ""}` },
         el("div", {},
           el("div", { text: s.label }),
-          el("div", { class: "meta", text: `${SAMPLE_LABEL[s.kind]} · ${ENEMY_LABEL[s.enemy]} ×${s.count}` }),
+          el("div", { class: "meta", text: s.rare
+            ? `催化 · 「${catalystAffix(s.enemy)?.name ?? "?"}」更容易出现 · ×${s.count}`
+            : `${SAMPLE_LABEL[s.kind]} · ${ENEMY_LABEL[s.enemy]} ×${s.count} · 质量 ${Math.round(s.quality * 100)}%` }),
         ),
       );
       item.addEventListener("click", () => {
@@ -703,7 +838,8 @@ export class GameApp {
 
     box.append(el("h3", { style: "font-size:18px;margin-top:8px", text: "候选规模" }));
     const counts = el("div", { class: "choices" });
-    for (const n of [128, 192, 256, 512]) {
+    if (!candidateOptions(c).includes(this.trainDraft.count)) this.trainDraft.count = 192;
+    for (const n of candidateOptions(c)) {
       counts.append(choice(String(n), n >= 256 ? "更慢，更可能出极端个体" : "几秒内出报表", this.trainDraft.count === n, () => {
         this.trainDraft.count = n;
         this.showBase();
@@ -711,6 +847,14 @@ export class GameApp {
     }
     box.append(counts);
 
+    if (level(c, "furnace") < 3) box.append(el("p", { class: "note", text: `训练炉 ${level(c, "furnace")} 级：更大的炉膛在「设施」里升级。` }));
+    const picked = c.library.filter((s) => this.trainDraft.sampleIds.includes(s.id));
+    const miss = missingFieldFor(c, picked.map((s) => s.enemy));
+    if (miss) box.append(el("p", { class: "risk", text: `验证场还没有「${miss}」，这批样本只能拿混编场去验，新敌人的走位会训得不准。可以在「设施」里加建验证场。` }));
+    if (picked.length) {
+      const plan = consumptionPlan(picked);
+      box.append(el("p", { class: "note", text: `这一炉会吃掉：${picked.map((s) => `${s.label} ${plan.find((x) => x.id === s.id)!.take}`).join("，")}。` }));
+    }
     const go = this.btn("开始批量训练", () => this.beginTraining());
     if (!this.trainDraft.sampleIds.length) go.disabled = true;
     box.append(el("div", { class: "row", style: "margin-top:16px" }, go));
@@ -729,7 +873,11 @@ export class GameApp {
       count: this.trainDraft.count,
       seed: (Date.now() ^ (this.campaign.serial * 997)) >>> 0,
       serial: this.campaign.serial,
+      fields: allowedFields(this.campaign),
     };
+    consumeSamples(this.campaign, samples);
+    this.trainDraft.sampleIds = this.trainDraft.sampleIds.filter((id) => this.campaign.library.some((s) => s.id === id));
+    this.persist();
     this.screen = "training";
     let done = 0;
     this.render(() =>
@@ -897,7 +1045,7 @@ export class GameApp {
   private askSave(template: Template, why: "best" | "mutant"): void {
     this.render(() => {
       const slots = el("div", { class: "slots" });
-      for (let i = 0; i < ARCHIVE_SIZE; i++) {
+      for (let i = 0; i < archiveSize(this.campaign); i++) {
         const cur = this.campaign.archive[i];
         const s = el("div", { class: `slot hit${cur ? " filled" : ""}` },
           cur
@@ -918,7 +1066,7 @@ export class GameApp {
       return el("div", { class: "shade" },
         el("div", { class: "modal hit" },
           el("h2", { text: `保存「${template.name}」` }),
-          el("p", { class: "lead", text: "档案室只有 6 个槽位。选一个空位，或覆盖旧模板。" }),
+          el("p", { class: "lead", text: `档案室只有 ${archiveSize(this.campaign)} 个槽位。选一个空位，或覆盖旧模板。` }),
           slots,
           el("div", { class: "row", style: "margin-top:12px" }, this.btn("返回报表", () => this.showReport(this.report!, this.trained, this.asCfg()), "ghost")),
         ),
@@ -1002,25 +1150,257 @@ export class GameApp {
   }
 
   private archivePanel(): HTMLElement {
+    const c = this.campaign;
+    const size = archiveSize(c);
     const box = el("div", { class: "panel" },
       el("h3", { text: "模板档案室" }),
-      el("p", { class: "note", text: "只有 6 个正式槽位。库存原模始终可以调用，但不占用档案。一场最多携带 3 个已存模板。" }),
+      el("p", { class: "note", text: `${size} 个正式槽位（档案室 ${level(c, "archive")} 级）。库存原模始终可以调用，不占档案。每份模板都记着它的谱系和词条；词条会遗传，也可能在下一代丢掉。` }),
     );
-    const slots = el("div", { class: "slots" });
-    for (let i = 0; i < ARCHIVE_SIZE; i++) {
-      const cur = this.campaign.archive[i];
-      slots.append(el("div", { class: `slot${cur ? " filled" : ""}` },
-        cur
-          ? el("div", {},
-              el("div", { class: "name", text: cur.name }),
-              el("div", { class: "meta", text: `${ROLE_LABEL[cur.role]} · 第 ${cur.generation} 代` }),
-              el("div", { class: "meta", text: cur.notes ?? cur.mutations[0]?.blurb ?? "已训练模板" }),
-            )
-          : el("div", { class: "empty", text: `空位 ${i + 1}` }),
-      ));
+    const slots = el("div", { class: "slots arch" });
+    for (let i = 0; i < size; i++) {
+      const cur = c.archive[i];
+      const picked = !!cur && this.fusePick.includes(cur.id);
+      const card = el("div", { class: `slot${cur ? " filled" : ""}${picked ? " picked" : ""}` });
+      if (!cur) {
+        card.append(el("div", { class: "empty", text: `空位 ${i + 1}` }));
+      } else {
+        card.append(
+          el("div", { class: "name", text: cur.name }),
+          el("div", { class: "meta", text: `${ROLE_LABEL[cur.role]} · 第 ${cur.generation} 代${cur.fusedFrom ? " · 融合体" : ""}` }),
+        );
+        const lin = cur.fusedFrom ? `${cur.fusedFrom[0]} ＋ ${cur.fusedFrom[1]}` : (cur.lineage ?? []).length ? `← ${(cur.lineage ?? []).slice(0, 3).join(" ← ")}` : "← 库存原模";
+        card.append(el("div", { class: "meta lineage", text: `谱系 ${lin}` }));
+        if (cur.mutations.length) {
+          const chips = el("div", { class: "chips" });
+          for (const m of cur.mutations) chips.append(el("span", { class: `chip ${m.kind}`, title: AFFIX_BY_ID[m.id]?.blurb ?? m.blurb, text: m.name }));
+          for (const syn of synergiesOf(cur.mutations.map((m) => m.id))) chips.append(el("span", { class: `chip syn ${syn.kind}`, title: syn.blurb, text: `组合·${syn.name}` }));
+          card.append(chips);
+        }
+        card.append(el("div", { class: "meta", text: cur.notes ?? "已训练模板" }));
+        const pick = this.btn(picked ? "取消融合选择" : "选作融合", () => {
+          this.fusePick = picked ? this.fusePick.filter((x) => x !== cur.id) : [...this.fusePick, cur.id].slice(-2);
+          this.showBase();
+        }, "ghost small");
+        card.append(el("div", { class: "row", style: "margin-top:6px" }, pick));
+      }
+      slots.append(card);
     }
     box.append(slots);
+
+    // Fusion vat
+    const [ia, ib] = this.fusePick;
+    const a = ia ? findTemplate(c, ia) : undefined;
+    const b = ib ? findTemplate(c, ib) : undefined;
+    const why = canFuse(a, b);
+    const vat = el("div", { class: "vat" },
+      el("h3", { style: "font-size:18px", text: "融合槽" }),
+      el("p", { class: "note", text: `把两份同职业的档案模板倒进同一个槽：特征取两者之长，走位取平均，词条合并（冲突的只留一个，最多 ${3} 条）。消耗奶酪 ${FUSION_COST.cheese}、生物质 ${FUSION_COST.biomass}。融合后会在验证场和父本各跑一场，数字摆在一起给你看。` }),
+      el("p", { text: a || b ? `已选：${[a?.name, b?.name].filter(Boolean).join(" ＋ ")}` : "在上面选两份模板。" }),
+    );
+    const poor = c.cheese < FUSION_COST.cheese || c.biomass < FUSION_COST.biomass;
+    const go = this.btn("开始融合", () => this.doFuse());
+    go.disabled = !!why || poor;
+    vat.append(el("div", { class: "row" }, go, el("span", { class: "note", text: why ?? (poor ? "奶酪或生物质不够" : "") })));
+    box.append(vat);
     return box;
+  }
+
+  private doFuse(): void {
+    const c = this.campaign;
+    const a = findTemplate(c, this.fusePick[0] ?? "");
+    const b = findTemplate(c, this.fusePick[1] ?? "");
+    if (!a || !b || canFuse(a, b)) return;
+    c.cheese -= FUSION_COST.cheese;
+    c.biomass -= FUSION_COST.biomass;
+    const child = fuse(a, b, c.serial);
+    const fields: ("armor" | "mixed")[] = a.role === "sword" ? ["armor", "mixed"] : ["mixed"];
+    const lines: string[] = [];
+    for (const f of fields) {
+      const row = [a, b, child].map((t) => runValidation(t, f, 4242));
+      const label = f === "armor" ? "纯铁壳" : "混编抽检";
+      const fmtRow = (r: ReturnType<typeof runValidation>) =>
+        f === "armor" ? `击杀 ${r.killed}，侧后 ${Math.round(r.rearRatio * 100)}%，损耗 ${Math.round(r.casualties * 100)}%` : `存活 ${Math.round((1 - r.casualties) * 100)}%，击杀 ${r.killed}，毒雾倒下 ${r.poisonDeaths}`;
+      lines.push(`${label}：${a.name} ${fmtRow(row[0]!)}；${b.name} ${fmtRow(row[1]!)}；融合体 ${fmtRow(row[2]!)}`);
+      const facts = child.mutations.map((m) => affixFact(m.id, row[2]!.aff)).filter(Boolean);
+      if (facts.length) lines.push(`融合体词条实测（${label}）：${facts.join("，")}`);
+    }
+    const lost = [...a.mutations, ...b.mutations].filter((m) => !child.mutations.some((x) => x.id === m.id)).map((m) => m.name);
+    if (lost.length) lines.push(`融合时丢掉的词条：${[...new Set(lost)].join("、")}`);
+    this.fuseResult = { child, lines };
+    this.persist();
+    this.showFuseResult();
+  }
+
+  private showFuseResult(): void {
+    const r = this.fuseResult;
+    if (!r) return;
+    const c = this.campaign;
+    const child = r.child;
+    const empty = c.archive.findIndex((s, i) => !s && i < archiveSize(c));
+    const place = (slot: number) => {
+      this.campaign = saveToSlot(this.campaign, slot, child);
+      this.fusePick = [];
+      this.fuseResult = null;
+      this.persist();
+      this.baseTab = "archive";
+      this.showBase();
+    };
+    const opts = el("div", { class: "row" });
+    if (empty >= 0) opts.append(this.btn(`存入空位 ${empty + 1}`, () => place(empty)));
+    for (const id of this.fusePick) {
+      const idx = c.archive.findIndex((s) => s?.id === id);
+      if (idx >= 0) opts.append(this.btn(`替换 ${c.archive[idx]!.name}`, () => place(idx), "ghost"));
+    }
+    opts.append(this.btn("倒掉", () => { this.fuseResult = null; this.fusePick = []; this.showBase(); }, "ghost"));
+    this.render(() =>
+      el("div", { class: "shade" },
+        el("div", { class: "modal hit" },
+          el("h2", { text: `融合体「${child.name}」` }),
+          el("p", { class: "lead", text: `第 ${child.generation} 代 · 词条：${child.mutations.map((m) => m.name).join("、") || "无"}` }),
+          el("ul", {}, ...r.lines.map((l) => el("li", { text: l }))),
+          opts,
+        ),
+      ),
+    );
+  }
+
+  private labPanel(): HTMLElement {
+    const c = this.campaign;
+    const box = el("div", { class: "panel" },
+      el("h3", { text: "地下设施" }),
+      el("p", { class: "note", text: "奶酪来自战利品和首通奖励，生物质来自战损回收和销毁的候选。每座设施最多三级。" }),
+    );
+    const grid = el("div", { class: "fac-grid" });
+    for (const f of FACILITIES) {
+      const lv = level(c, f.id);
+      const cost = upgradeCost(c, f.id);
+      const card = el("div", { class: `fac fac-${f.id}` },
+        el("div", { class: "fac-head" },
+          el("b", { text: f.name }),
+          el("span", { class: "pips" }, ...[1, 2, 3].map((i) => el("i", { class: i <= lv ? "on" : "" }))),
+        ),
+        el("p", { class: "meta", text: f.blurb }),
+        el("p", { text: `现在：${f.levels[lv - 1]}` }),
+        cost ? el("p", { class: "meta", text: `下一级：${f.levels[lv]}` }) : el("p", { class: "meta", text: "已到顶级" }),
+      );
+      if (cost) {
+        const b = this.btn(`升级（奶酪 ${cost.cheese} · 生物质 ${cost.biomass}）`, () => {
+          if (upgrade(this.campaign, f.id as FacilityId)) {
+            this.baseNote = `${f.name}升到 ${level(this.campaign, f.id)} 级。`;
+            this.persist();
+          }
+          this.showBase();
+        }, "small");
+        b.disabled = !canUpgrade(c, f.id);
+        card.append(b);
+      }
+      grid.append(card);
+    }
+    box.append(grid);
+    return box;
+  }
+
+  private bestiaryPanel(): HTMLElement {
+    const c = this.campaign;
+    const kinds: EnemyKind[] = ["beetle", "slime", "frog", "wagon", "bomber", "ant", "crab", "tower", "queen"];
+    const seenN = kinds.filter((k) => (c.bestiary[k]?.seen ?? 0) > 0).length;
+    const pages = kinds.filter((k) => dissected(c.bestiary[k], k)).length;
+    const box = el("div", { class: "panel" },
+      el("h3", { text: "怪物图鉴" }),
+      el("p", { class: "note", text: `已遭遇 ${seenN} / ${kinds.length} · 解剖备忘 ${pages} / ${kinds.length}。数字只记真实发生的事：见过几只、打倒几只、活捉几只。` }),
+    );
+    const grid = el("div", { class: "beast-grid" });
+    for (const k of kinds) {
+      const e = c.bestiary[k];
+      const def = ENEMY_DEFS[k];
+      if (!e || e.seen === 0) {
+        grid.append(el("div", { class: "beast unknown" }, el("b", { text: "？？？" }), el("p", { class: "meta", text: "尚未遭遇" })));
+        continue;
+      }
+      const traits = Object.entries(def.traits).filter(([, v]) => v >= 0.3).map(([key]) => TRAIT_WORD[key] ?? key);
+      const card = el("div", { class: "beast" },
+        el("div", { class: "beast-head" },
+          el("img", { src: this.enemyIcon(k), alt: "" }),
+          el("div", {}, el("b", { text: ENEMY_LABEL[k] }), el("div", { class: "meta", text: `特征：${traits.join("、")}` })),
+        ),
+        el("p", { class: "meta", text: def.blurb }),
+        el("p", { text: `见过 ${e.seen} · 打倒 ${e.killed} · 活捉 ${e.captured}${e.firstStage ? `　初遇：${e.firstStage}` : ""}` }),
+      );
+      if (def.rareName) {
+        const rareLine = k === "queen"
+          ? (e.rareCaptured > 0 ? `已拾到「${def.rareName}」${e.rareCaptured} 片。${def.rareNote ?? ""}` : "击倒母后会掉下一片甲。")
+          : e.rareSeen > 0
+            ? `稀有变种「${def.rareName}」：见过 ${e.rareSeen}，活捉 ${e.rareCaptured}。${def.rareNote ?? ""}`
+            : "据说存在稀有变种，还没见过。";
+        card.append(el("p", { class: `rare-line${e.rareCaptured > 0 ? " got" : ""}`, text: rareLine }));
+      }
+      card.append(dissected(e, k)
+        ? el("p", { class: "dissect", text: def.dissect })
+        : el("p", { class: "meta locked", text: k === "tower" ? "拆掉一座，就能写解剖备忘。" : k === "queen" ? "击倒它，才能写解剖备忘。" : "活捉一只，才能写解剖备忘。" }));
+      grid.append(card);
+    }
+    box.append(grid);
+    return box;
+  }
+
+  private enemyIcon(k: EnemyKind): string {
+    const key = `enemy-${k}`;
+    if (this.iconCache[key]) return this.iconCache[key]!;
+    try {
+      const tex = this.scene?.textures.get(key);
+      const src = tex?.getSourceImage() as HTMLCanvasElement | HTMLImageElement | undefined;
+      if (src && "toDataURL" in src) return (this.iconCache[key] = src.toDataURL());
+    } catch {
+      /* ignore */
+    }
+    return "";
+  }
+
+  /** Underground cross-section: every room reflects real state. */
+  private burrow(): HTMLElement {
+    const c = this.campaign;
+    const go = (tab: typeof this.baseTab) => () => { this.baseTab = tab; this.showBase(); };
+    const room = (cls: string, label: string, tab: typeof this.baseTab, lv: number, ...inner: (HTMLElement | null)[]) => {
+      const r = el("div", { class: `room ${cls}${this.baseTab === tab ? " here" : ""}` },
+        el("div", { class: "room-label" }, el("span", { text: label }), el("span", { class: "pips" }, ...[1, 2, 3].map((i) => el("i", { class: i <= lv ? "on" : "" })))),
+        ...inner,
+      );
+      r.addEventListener("click", go(tab));
+      return r;
+    };
+    const jars = el("div", { class: "jars" });
+    for (const s of c.library.slice(0, 10)) {
+      jars.append(el("i", { class: s.rare ? "rare" : "", style: `opacity:${(0.35 + s.quality * 0.65).toFixed(2)}`, title: `${s.label} ×${s.count}` }));
+    }
+    const shelves = el("div", { class: "shelves" });
+    for (let i = 0; i < archiveSize(c); i++) shelves.append(el("i", { class: c.archive[i] ? "on" : "" }));
+    const flags = el("div", { class: "flags" }, ...allowedFields(c).map(() => el("i")));
+    const flame = el("div", { class: `flame lv${level(c, "furnace")}` });
+    const belt = el("div", { class: "belt" }, ...Array.from({ length: 4 + level(c, "workshop") * 2 }, (_, i) => el("i", { style: `animation-delay:${(-i * 0.6).toFixed(1)}s` })));
+    const beasts = Object.values(c.bestiary).filter((e) => e.seen > 0).length;
+    const runners = el("div", { class: "runners" }, ...Array.from({ length: 6 }, (_, i) => el("i", { style: `animation-delay:${(-i * 1.7).toFixed(1)}s;top:${[14, 48, 82][i % 3]}%` })));
+    return el("div", { class: "burrow" },
+      el("div", { class: "surface" }),
+      runners,
+      room("r-samples", "冷库", "samples", level(c, "cold"), jars),
+      room("r-furnace", "训练炉", "furnace", level(c, "furnace"), flame),
+      room("r-archive", "档案室", "archive", level(c, "archive"), shelves),
+      room("r-workshop", "复制车间", "workshop", level(c, "workshop"), belt),
+      room("r-field", "验证场", "lab", level(c, "field"), flags),
+      room("r-beast", `图鉴 ${beasts}/9`, "bestiary", Math.min(3, Math.ceil(beasts / 3)), null),
+    );
+  }
+
+  private affixDebrief(deploy: DeployGroup[], counters: Record<string, number>): string[] {
+    const ids = new Set<string>();
+    for (const g of deploy) for (const m of g.template.mutations) ids.add(m.id);
+    const out: string[] = [];
+    for (const id of ids) {
+      const f = affixFact(id, counters);
+      const name = AFFIX_BY_ID[id]?.name ?? id;
+      out.push(f ? `「${name}」${f}` : `「${name}」这场没有发作`);
+    }
+    return out;
   }
 
   private workshopPanel(): HTMLElement {
@@ -1028,7 +1408,7 @@ export class GameApp {
     const options: Template[] = [...allStock(), ...c.archive.filter((t): t is Template => !!t)];
     const box = el("div", { class: "panel" },
       el("h3", { text: "复制车间" }),
-      el("p", { class: "note", text: `一场最多带 ${MAX_DEPLOY_TEMPLATES} 个已存模板，总量不超过 ${MAX_MICE} 只。库存原模可补足盾、网、记录。出征消耗奶酪。` }),
+      el("p", { class: "note", text: `一场最多带 ${maxTemplates(c)} 个已存模板，总量不超过 ${maxMice(c)} 只。库存原模可补足盾、网、记录。出征消耗奶酪，每次出征样本库会变质一点。` }),
     );
     if (!this.deployPicks.length) {
       this.deployPicks = this.defaultPicks();
@@ -1045,7 +1425,7 @@ export class GameApp {
         el("div", { class: "row" },
           qtyBtn("-", () => { p.count = Math.max(0, p.count - 10); this.showBase(); }),
           el("span", { text: String(p.count) }),
-          qtyBtn("+", () => { p.count = Math.min(MAX_MICE, p.count + 10); this.showBase(); }),
+          qtyBtn("+", () => { p.count = Math.min(maxMice(c), p.count + 10); this.showBase(); }),
           this.btn("移除", () => { this.deployPicks.splice(idx, 1); this.showBase(); }, "ghost small"),
         ),
       );
@@ -1061,7 +1441,7 @@ export class GameApp {
         const x = findTemplate(c, p.templateId);
         return x && x.origin !== "stock";
       }).length;
-      if (archived && usedArchived >= MAX_DEPLOY_TEMPLATES) continue;
+      if (archived && usedArchived >= maxTemplates(c)) continue;
       addRow.append(choice(`加入 ${t.name}`, ROLE_LABEL[t.role], false, () => {
         this.deployPicks.push({ templateId: t.id, count: t.role === "sword" ? 200 : 60 });
         this.showBase();
@@ -1071,7 +1451,7 @@ export class GameApp {
 
     const total = this.deployPicks.reduce((s, p) => s + p.count, 0);
     const cost = deployCost(total);
-    const over = total > MAX_MICE;
+    const over = total > maxMice(c);
     box.append(el("p", { text: `合计 ${total} 只 · 消耗奶酪 ${cost}（现有 ${c.cheese}）${over ? "　超出上限，请减员。" : ""}` }));
 
     box.append(el("h3", { style: "font-size:18px;margin-top:12px", text: "战役地图" }));
@@ -1167,6 +1547,7 @@ export class GameApp {
       goal: this.trainDraft.goal,
       highRisk: this.trainDraft.highRisk,
       count: this.trainDraft.count,
+      fields: allowedFields(this.campaign),
     };
   }
 
