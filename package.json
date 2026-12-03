@@ -1,0 +1,23 @@
+{
+  "name": "mouse-hero",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "鼠鼠勇者 — 批量训练、筛选变异、量产鼠潮的 2D 浏览器自动战争",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 5173",
+    "typecheck": "tsc --noEmit",
+    "balance": "npx tsx scripts/balance.ts"
+  },
+  "dependencies": {
+    "phaser": "^3.87.0"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^26.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7"
+  }
+}
