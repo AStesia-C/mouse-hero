@@ -6,6 +6,7 @@ import { drawTerrainCanvas, PALETTE_TINT, TERRAIN_RES } from "./terrainArt";
 import { Rng } from "../sim/rng";
 import type { BattleEvent, CommandKind } from "../sim/types";
 import { AFFIX_BIT as AB } from "../sim/affixes";
+import { sfx, type Sfx } from "../audio/sfx";
 
 export interface BattleViewHooks {
   onEvent?: (ev: BattleEvent) => void;
@@ -81,6 +82,7 @@ export class BattleScene extends Phaser.Scene {
   private stepDt = 1 / 30;
   /** Player speed setting (1 or 2). */
   timeScale = 1;
+  private lastHits = 0;
   /** Fewer particles, no shake, no floating text. */
   reducedFx = false;
   private ended = false;
@@ -207,10 +209,17 @@ export class BattleScene extends Phaser.Scene {
         }
       }
     }
+    if (this.mode === "battle") {
+      const hits = sim.stats.frontHits + sim.stats.rearHits;
+      const fresh = hits - this.lastHits;
+      this.lastHits = hits;
+      if (fresh > 0) sfx.play("bite", { gap: 0.07, gain: Math.min(1, 0.35 + fresh * 0.05) });
+    } else this.lastHits = sim.stats.frontHits + sim.stats.rearHits;
     this.syncUnits(delta);
     this.drawHazards();
     if (!this.ended && sim.outcome !== "running") {
       this.ended = true;
+      if (this.mode === "battle") sfx.play(sim.outcome === "victory" ? "victory" : "defeat", { gap: 1 });
       const id = this.playId;
       this.time.delayedCall(700, () => {
         if (id !== this.playId) return;
@@ -486,6 +495,15 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private fxEvent(ev: BattleEvent): void {
+    if (this.mode === "battle" || this.mode === "preview") {
+      const map: Partial<Record<BattleEvent["kind"], Sfx>> = {
+        shellCrack: "crack", capture: "capture", blast: "blast", sweep: "sweep", stomp: "stomp", summon: "summon",
+        structure: "structure", rare: "rare", think: "think", dodge: "dodge", scream: "scream", pop: "pop",
+        poison: "poison", spore: "spore", nibble: "bite",
+      };
+      const s = map[ev.kind];
+      if (s) sfx.play(s, { gap: s === "pop" || s === "scream" ? 0.12 : 0.06 });
+    }
     if (ev.kind === "shellCrack" && ev.x !== undefined && ev.y !== undefined) {
       this.shake(180, 0.004);
       this.burst(ev.x, ev.y, ASSETS.spark, 10, 0xffb060);

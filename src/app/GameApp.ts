@@ -70,6 +70,7 @@ import {
 import { AFFIX_BY_ID, affixFact, catalystAffix, synergiesOf } from "../sim/affixes";
 import { ENEMY_DEFS } from "../sim/catalog";
 import { runValidation } from "../sim/validate";
+import { sfx, loadSettings, saveSettings, type Settings } from "../audio/sfx";
 import type { EnemyKind } from "../sim/types";
 import type { WorkerDone, WorkerError, WorkerProgress, WorkerTrainRequest } from "../workers/trainWorker";
 
@@ -106,6 +107,7 @@ export class GameApp {
   private spoilNote = "";
   private baseNote = "";
   private seenMinor = new Set<string>();
+  private settings: Settings = loadSettings();
   private iconCache: Record<string, string> = {};
   private trainDraft: {
     role: MouseRole;
@@ -153,6 +155,7 @@ export class GameApp {
     const tryGo = (): void => {
       this.scene = (this.game.scene.getScene("battle") as BattleScene) ?? this.scene;
       if (this.scene && this.scene.textures.exists("mouse-sword")) {
+        this.applySettings();
         this.showTitle();
         return;
       }
@@ -160,6 +163,12 @@ export class GameApp {
     };
     tryGo();
     window.addEventListener("keydown", (e) => this.onKey(e));
+    sfx.configure(this.settings.volume, this.settings.muted);
+    const unlock = () => sfx.unlock();
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    this.mountSettings();
+    this.applySettings();
     if (new URLSearchParams(window.location.search).has("debug")) this.exposeDebug();
   }
 
@@ -905,6 +914,7 @@ export class GameApp {
       this.campaign.reports.unshift(report);
       this.campaign.lastTemplates = templates;
       this.campaign.serial += 1;
+      sfx.play("train");
       this.playPreview(report, templates, cfg);
     };
 
@@ -1227,6 +1237,7 @@ export class GameApp {
     const lost = [...a.mutations, ...b.mutations].filter((m) => !child.mutations.some((x) => x.id === m.id)).map((m) => m.name);
     if (lost.length) lines.push(`融合时丢掉的词条：${[...new Set(lost)].join("、")}`);
     this.fuseResult = { child, lines };
+    sfx.play("upgrade");
     this.persist();
     this.showFuseResult();
   }
@@ -1286,6 +1297,7 @@ export class GameApp {
       if (cost) {
         const b = this.btn(`升级（奶酪 ${cost.cheese} · 生物质 ${cost.biomass}）`, () => {
           if (upgrade(this.campaign, f.id as FacilityId)) {
+            sfx.play("upgrade");
             this.baseNote = `${f.name}升到 ${level(this.campaign, f.id)} 级。`;
             this.persist();
           }
@@ -1598,6 +1610,11 @@ export class GameApp {
   }
 
   private onKey(e: KeyboardEvent): void {
+    if (e.key === "m" || e.key === "M") {
+      this.settings.muted = !this.settings.muted;
+      this.applySettings();
+      return;
+    }
     if (this.screen !== "battle" || !this.lastSim || !this.lastStage) return;
     if (e.key === "1") this.useCommand("scatter", this.lastSim, this.lastStage);
     if (e.key === "2") this.useCommand("netFocus", this.lastSim, this.lastStage);
@@ -1607,8 +1624,63 @@ export class GameApp {
   private btn(label: string, fn: () => void, kind = ""): HTMLButtonElement {
     const cls = `btn hit${kind ? " " + kind : ""}`;
     const b = el("button", { class: cls }, label) as HTMLButtonElement;
-    b.addEventListener("click", fn);
+    b.addEventListener("click", () => {
+      sfx.play("click");
+      fn();
+    });
     return b;
+  }
+
+  private applySettings(): void {
+    saveSettings(this.settings);
+    sfx.configure(this.settings.volume, this.settings.muted);
+    if (this.scene) {
+      this.scene.timeScale = this.settings.speed;
+      this.scene.reducedFx = this.settings.reducedFx;
+    }
+    const b = document.getElementById("settings-btn");
+    if (b) b.textContent = this.settings.muted ? "设置 · 静音" : "设置";
+  }
+
+  /** A small fixed settings drawer that survives every re-render of the UI root. */
+  private mountSettings(): void {
+    if (document.getElementById("settings-btn")) return;
+    const btn = el("button", { id: "settings-btn", class: "settings-btn" }, "设置");
+    const panel = el("div", { id: "settings-panel", class: "settings-panel hidden" });
+    const build = () => {
+      clear(panel);
+      const s = this.settings;
+      const vol = el("input", { type: "range", min: "0", max: "100", value: String(Math.round(s.volume * 100)) }) as HTMLInputElement;
+      vol.addEventListener("input", () => { s.volume = Number(vol.value) / 100; this.applySettings(); });
+      vol.addEventListener("change", () => sfx.play("click"));
+      const mute = el("input", { type: "checkbox" }) as HTMLInputElement;
+      mute.checked = s.muted;
+      mute.addEventListener("change", () => { s.muted = mute.checked; this.applySettings(); });
+      const fx = el("input", { type: "checkbox" }) as HTMLInputElement;
+      fx.checked = s.reducedFx;
+      fx.addEventListener("change", () => { s.reducedFx = fx.checked; this.applySettings(); });
+      const speed = el("div", { class: "seg" });
+      for (const v of [1, 2] as const) {
+        const b = el("button", { class: s.speed === v ? "on" : "" }, `${v}×`);
+        b.addEventListener("click", () => { s.speed = v; this.applySettings(); build(); });
+        speed.append(b);
+      }
+      panel.append(
+        el("b", { text: "设置" }),
+        el("label", {}, el("span", { text: "音量" }), vol),
+        el("label", {}, mute, el("span", { text: "静音（快捷键 M）" })),
+        el("label", {}, el("span", { text: "战斗速度" }), speed),
+        el("label", {}, fx, el("span", { text: "减少特效（不震屏、少粒子、不飘字）" })),
+        el("p", { class: "meta", text: "音效全部由浏览器现场合成。设置只存在这台浏览器里。" }),
+      );
+    };
+    build();
+    btn.addEventListener("click", () => {
+      sfx.unlock();
+      panel.classList.toggle("hidden");
+      build();
+    });
+    document.body.append(btn, panel);
   }
 
   private render(fn: () => HTMLElement): void {
