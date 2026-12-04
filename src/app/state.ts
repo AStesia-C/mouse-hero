@@ -24,6 +24,8 @@ export interface Campaign {
     firstTrainDone: boolean;
     rematchDone: boolean;
   };
+  /** Tip ids the player has dismissed or already passed. Missing on old saves. */
+  guideSeen: string[];
   serial: number;
   unlocked: string[];
   /** Stage ids won at least once. */
@@ -39,7 +41,7 @@ export interface Campaign {
 }
 
 export const SAVE_KEY = "mouse-hero-save";
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 export function newCampaign(): Campaign {
   return {
@@ -55,6 +57,7 @@ export function newCampaign(): Campaign {
       firstTrainDone: false,
       rematchDone: false,
     },
+    guideSeen: [],
     serial: 12,
     unlocked: ["iron-hill"],
     cleared: [],
@@ -96,7 +99,7 @@ export function recordResult(c: Campaign, stageId: string, victory: boolean): { 
 }
 
 function fixTemplate(t: Template): Template {
-  return { ...t, adapt: normalizeTraits(t.adapt), weights: normalizeWeights(t.weights), mutations: refreshMutations(t.mutations), lineage: t.lineage ?? [] };
+  return { ...t, adapt: normalizeTraits(t.adapt), weights: normalizeWeights(t.weights), mutations: refreshMutations(t.mutations), lineage: t.lineage ?? [], trainedOn: t.trainedOn ?? [] };
 }
 
 export function saveCampaign(c: Campaign): boolean {
@@ -160,8 +163,33 @@ export function migrate(src: Partial<Campaign>): Campaign {
   c.rewarded = src.rewarded ?? [];
   if (c.flags.rematchDone && !c.cleared.includes("iron-hill-rematch")) c.cleared.push("iron-hill-rematch");
   if (c.flags.firstBattleDone && !c.played.includes("iron-hill")) c.played.push("iron-hill");
+  c.guideSeen = seedGuideSeen(c);
   refreshUnlocks(c);
   return c;
+}
+
+
+/** Fill guideSeen for a migrated save. Veterans are not pulled back into the first-loop tips. */
+function seedGuideSeen(c: Campaign): string[] {
+  const seen = new Set(c.guideSeen ?? []);
+  const early = [
+    "battle-watch", "battle-front", "battle-retreat", "debrief-first",
+    "base-furnace", "report-save", "after-save", "battle-rematch",
+    "map-branches", "workshop-deploy", "autosave", "settings-speed",
+    "lab-intro", "bestiary-intro", "fusion-intro", "cmd-net",
+    "stage-capture", "stage-convoy",
+  ];
+  if (c.flags.rematchDone) {
+    for (const id of early) seen.add(id);
+  } else {
+    if (c.flags.firstBattleDone) {
+      for (const id of ["battle-watch", "battle-front", "battle-retreat", "debrief-first", "autosave", "settings-speed"]) seen.add(id);
+    }
+    if (c.flags.firstTrainDone) {
+      for (const id of ["base-furnace", "report-save", "after-save"]) seen.add(id);
+    }
+  }
+  return [...seen];
 }
 
 export function stockById(id: string): Template | undefined {

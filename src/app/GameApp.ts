@@ -45,6 +45,23 @@ import {
 } from "./state";
 import { campaignMap, defaultNode, nodeDetail } from "./mapView";
 import {
+  BATTLE_COPY,
+  BRIEF,
+  RECAP_SECTIONS,
+  baseDock,
+  bindDock,
+  dockEl,
+  hasSeen,
+  markSeen,
+  pulse,
+  reportDock,
+  seedGuideSeen,
+  stageAdvice,
+  stepsEl,
+  stillInFirstLoop,
+  trainedOnText,
+} from "./guide";
+import {
   FACILITIES,
   FUSION_COST,
   allowedFields,
@@ -129,6 +146,8 @@ export class GameApp {
   private deployPicks: { templateId: string; count: number }[] = [];
   private worker: Worker | null = null;
   private coach = "";
+  private battleBeat = 0;
+  private recapFrom: Screen | "title" | "base" | "battle" | "brief" = "title";
 
   constructor() {
     this.ui = document.getElementById("ui-root")!;
@@ -202,48 +221,24 @@ export class GameApp {
         });
         row.append(fresh);
       }
-      return el("div", { class: "overlay" }, brand, row);
+      const soft = saved ? null : el("p", { class: "title-soft", text: "第一场几乎会输。那不是故障。" });
+      return el("div", { class: "overlay" }, brand, row, soft);
     });
   }
 
   private showBrief(step: number): void {
     this.screen = "brief";
-    const beats = [
-      {
-        k: "任命 01 / 03",
-        lines: [
-          "你是「鼠鼠勇者计划」的负责人。",
-          "表层看起来，是热血勇者出征：为了王国、奶酪和荣耀，它们前赴后继。",
-          "底层的工作，是训练、筛选、量产。",
-        ],
-        next: "继续",
-      },
-      {
-        k: "任命 02 / 03",
-        lines: [
-          "单只鼠鼠并不聪明。潮水才是武器。",
-          "你要做的不是给某一只加攻击，而是训练一批模板，再把它们复制成几百只，看它们如何流动、包围、失控。",
-        ],
-        next: "继续",
-      },
-      {
-        k: "任命 03 / 03",
-        lines: [
-          "第一场不必求胜。铁壳虫的正面几乎咬不动——把失败的原因带回来，比把牙齿留在壳上更有用。",
-          "战场上你有三个有限指令：紧急散开、集中网鼠、提前收兵保样本。其余的，交给潮水。",
-        ],
-        next: "出征 · 铁壳丘陵",
-      },
-    ];
-    const b = beats[step]!;
+    const b = BRIEF[step]!;
+    const go = () => this.startStage(getStage("iron-hill"), this.stockDeploy(460), true, true);
     this.renderOverlay(() => {
       const body = el("div", { class: "brief-card hit" },
         el("div", { class: "step", text: b.k }),
-        ...b.lines.map((t) => el("p", { text: t })),
-        el("div", { class: "row" }, this.btn(b.next, () => {
-          if (step < 2) this.showBrief(step + 1);
-          else this.startStage(getStage("iron-hill"), this.stockDeploy(460), true, true);
-        })),
+        stepsEl(this.campaign, "brief", "guide-steps brief-steps"),
+        ...b.lines.map((line) => el("p", { text: line })),
+        el("div", { class: "row" },
+          this.btn(b.next, () => { if (step < 2) this.showBrief(step + 1); else go(); }),
+          step === 0 ? this.btn("跳过说明，直接出征", go, "ghost") : el("span"),
+        ),
       );
       return el("div", { class: "overlay thin" }, body);
     });
@@ -268,11 +263,11 @@ export class GameApp {
       }
     }
     this.screen = "battle";
-    this.coach = stage.tutorialLoss
-      ? "潮水会自己冲上去。先看它们怎么撞上甲壳。三个指令只是应急，不是胜负手。"
-      : stage.id === "iron-hill-rematch"
-        ? "还是那些壳。看看这一次，潮水还会不会撞在鼻尖上。"
-        : "";
+    this.battleBeat = 0;
+    this.coach = !this.hintsOn() ? ""
+      : stage.tutorialLoss ? BATTLE_COPY.firstWatch
+      : stage.id === "iron-hill-rematch" ? BATTLE_COPY.rematch
+      : "";
     this.renderHud(sim, stage);
     this.waitScene(() => {
       this.scene!.play(sim, "battle", {
@@ -311,7 +306,9 @@ export class GameApp {
       );
       hud.append(el("div", { class: "hud-top" }, left, mid, right));
 
-      if (this.coach) hud.append(el("div", { class: "coach", text: this.coach }));
+      const teaching = this.hintsOn() && stillInFirstLoop(this.campaign);
+      if (teaching) hud.append(stepsEl(this.campaign, "battle", "guide-steps hud-steps"));
+      if (this.coach) hud.append(el("div", { class: `coach${teaching ? " has-steps" : ""}`, text: this.coach }));
 
       if (this.logLines.length) {
         const log = el("div", { class: "log" });
@@ -327,13 +324,18 @@ export class GameApp {
       cmds.append(this.cmdBtn("3", "提前收兵", "撤离并保住已有样本", "retreat", sim, stage));
       hud.append(cmds);
 
-      hud.append(el("div", { class: "hint", text: "拖动平移 · 滚轮缩放 · 1 / 2 / 3 快捷指令" }));
+      const hint = stage.tutorialLoss && this.hintsOn() && this.settings.speed === 1
+        ? "左下角可调 2× 速度 · 拖动平移 · 滚轮缩放 · 1 / 2 / 3 快捷指令"
+        : "拖动平移 · 滚轮缩放 · 1 / 2 / 3 快捷指令";
+      hud.append(el("div", { class: "hint", text: hint }));
 
       const dbg = el("details", { class: "debug hit" },
         el("summary", { text: "调试面板（默认收起）" }),
         el("pre", { text: this.debugText(sim) }),
       );
       hud.append(dbg);
+      if (this.battleBeat >= 2) pulse(hud, "[data-guide='cmd-retreat']");
+      else if (this.awaitingNet) pulse(hud, "[data-guide='cmd-netFocus']");
       return hud;
     });
     this.queueHudTick(sim, stage);
@@ -347,7 +349,9 @@ export class GameApp {
         window.clearInterval(this.hudTimer);
         return;
       }
-      if (!this.patchHud(sim, stage)) this.renderHud(sim, stage);
+      const beat = this.battleBeat;
+      this.tickBattleGuide(sim, stage);
+      if (this.battleBeat !== beat || !this.patchHud(sim, stage)) this.renderHud(sim, stage);
     }, 200);
   }
 
@@ -389,7 +393,7 @@ export class GameApp {
       el("div", { class: "n", text: desc }),
     ) as unknown as HTMLButtonElement;
     // el returns button if tag is button
-    const btn = el("button", { class: `cmd hit${this.awaitingNet && kind === "netFocus" ? " active" : ""}` }) as HTMLButtonElement;
+    const btn = el("button", { class: `cmd hit${this.awaitingNet && kind === "netFocus" ? " active" : ""}`, "data-guide": `cmd-${kind}` }) as HTMLButtonElement;
     btn.append(
       el("div", { class: "n", text: `指令 ${hot}` }),
       el("div", { class: "t", text: title }),
@@ -410,11 +414,18 @@ export class GameApp {
       this.awaitingNet = true;
       if (this.scene) this.scene.awaitingNet = true;
       this.log("点击战场，选择撒网位置");
+      if (this.hintsOn()) this.coach = BATTLE_COPY.netAim;
+      markSeen(this.campaign, "cmd-net");
       this.renderHud(sim, stage);
       return;
     }
     if (sim.issue({ kind })) {
-      if (kind === "scatter") this.log("紧急散开！");
+      if (kind === "scatter") {
+        this.log("紧急散开！");
+        if (this.hintsOn() && stage.tutorialLoss && !this.campaign.flags.firstBattleDone) {
+          this.coach = BATTLE_COPY.firstScatter;
+        }
+      }
       if (kind === "retreat") this.log("收兵令已下，保护样本撤离。");
       this.renderHud(sim, stage);
     }
@@ -435,6 +446,35 @@ export class GameApp {
     else if (ev.kind === "summon") this.coach = "母后在补护卫。别让潮水全被护卫拖住。";
     else if (ev.text.includes("正面几乎咬不动") && this.campaign.flags.firstBattleDone === false) {
       this.coach = "正面没有出路。把这些失败记录带回去——它们比胜利更有用。";
+    }
+  }
+
+
+  private hintsOn(): boolean {
+    return this.settings.hints !== false;
+  }
+
+  private tickBattleGuide(sim: BattleSim, stage: StageDef): void {
+    if (!this.hintsOn() || sim.outcome !== "running") return;
+    const s = sim.stats;
+    if (stage.tutorialLoss && !this.campaign.flags.firstBattleDone) {
+      if (this.battleBeat < 1 && (s.time >= 8 || s.frontHits >= 80)) {
+        this.coach = BATTLE_COPY.firstFront;
+        this.battleBeat = 1;
+        markSeen(this.campaign, "battle-front");
+      }
+      if (this.battleBeat < 2 && (s.miceAlive < s.miceStart * 0.55 || s.time >= 32)) {
+        this.coach = BATTLE_COPY.firstRetreat;
+        this.battleBeat = 2;
+        markSeen(this.campaign, "battle-retreat");
+      }
+      return;
+    }
+    if (stage.id === "iron-hill-rematch" && this.battleBeat < 1 && s.time >= 14 && (s.rearHits > 30 || !!this.coach)) {
+      if (hasSeen(this.campaign, "battle-rematch")) return;
+      this.coach = BATTLE_COPY.rematchNet;
+      this.battleBeat = 1;
+      markSeen(this.campaign, "battle-rematch");
     }
   }
 
@@ -511,6 +551,7 @@ export class GameApp {
         firsts.length ? el("p", { class: "note reward", text: `图鉴新页：${firsts.map((k) => ENEMY_LABEL[k]).join("、")}。去「图鉴」看解剖备忘。` }) : null,
         this.spoilNote ? el("p", { class: "note", text: this.spoilNote }) : null,
         this.compareLine(sim, stage, deploy),
+        this.adviceBlock(stage, deploy),
         el("div", { class: "row" }, this.btn(first ? "回炉，用失败训练它们" : "返回基地", () => {
           if (first) {
             this.baseTab = "furnace";
@@ -518,8 +559,9 @@ export class GameApp {
             this.showBase();
           } else {
             openStages(this.campaign);
-            this.baseTab = "samples";
-            this.selectedNode = "";
+            const rematchWin = stage.id === "iron-hill-rematch" && sim.outcome === "victory";
+            this.baseTab = rematchWin ? "workshop" : "samples";
+            this.selectedNode = rematchWin ? defaultNode(this.campaign) : "";
             this.showBase();
           }
         })),
@@ -527,6 +569,13 @@ export class GameApp {
       return el("div", { class: "shade" }, modal);
     });
     void deploy;
+  }
+
+  private adviceBlock(stage: StageDef, deploy: DeployGroup[]): HTMLElement | null {
+    if (stage.tutorialLoss || stage.id === "iron-hill-rematch") return null;
+    const adv = stageAdvice(this.campaign, stage.id, deploy.map((d) => d.template));
+    if (!adv) return null;
+    return el("p", { class: `advice ${adv.kind}`, text: adv.text });
   }
 
   private compareLine(sim: BattleSim, stage: StageDef, deploy: DeployGroup[]): HTMLElement {
@@ -602,6 +651,7 @@ export class GameApp {
         this.campaign.played = ["iron-hill", ...this.campaign.cleared];
         this.campaign.cheese = 400;
         openStages(this.campaign);
+        this.campaign.guideSeen = seedGuideSeen(this.campaign);
       },
       base: (tab: typeof this.baseTab, node?: string) => {
         this.baseTab = tab;
@@ -661,6 +711,7 @@ export class GameApp {
         cc.lastReport = rep2;
         cc.lastTemplates = out2.candidates.slice(0, 24).map((x) => x.template);
         cc.flags.firstBattleDone = cc.flags.firstTrainDone = cc.flags.rematchDone = true;
+        cc.guideSeen = seedGuideSeen(cc);
         refreshUnlocksPublic(cc);
         this.campaign = cc;
         this.persist();
@@ -673,6 +724,9 @@ export class GameApp {
         this.showBase();
       },
       doFuse: () => this.doFuse(),
+      forgetTip: (id: string) => {
+        this.campaign.guideSeen = (this.campaign.guideSeen ?? []).filter((x) => x !== id);
+      },
       speed: (k: number) => {
         if (this.scene) (this.scene as unknown as { stepDt: number }).stepDt = (1 / 30) * k;
       },
@@ -717,20 +771,40 @@ export class GameApp {
           ),
         ),
         this.burrow(),
+        this.hintsOn() && stillInFirstLoop(this.campaign) ? stepsEl(this.campaign, "base") : null,
+        this.baseDockNode(),
         this.baseNote ? el("div", { class: "base-note", text: this.baseNote }) : null,
         el("div", { class: "base-body" }, nav, work),
       );
     });
+    const tip = baseDock(this.campaign, this.baseTab, this.screen, this.hintsOn());
+    if (tip) pulse(this.ui, tip.pulse);
   }
 
   private navBtn(id: typeof this.baseTab, label: string): HTMLButtonElement {
-    const b = el("button", { class: this.baseTab === id ? "active" : "" }, label) as HTMLButtonElement;
+    const b = el("button", { class: this.baseTab === id ? "active" : "", "data-guide": `nav-${id}` }, label) as HTMLButtonElement;
     b.addEventListener("click", () => {
       this.baseNote = "";
       this.baseTab = id;
       this.showBase();
     });
     return b;
+  }
+
+  private baseDockNode(): HTMLElement | null {
+    const tip = baseDock(this.campaign, this.baseTab, this.screen, this.hintsOn());
+    if (!tip) return null;
+    const node = bindDock(dockEl(tip), () => {
+      markSeen(this.campaign, tip.id);
+      this.persist();
+      this.showBase();
+    });
+    if (tip.id === "base-furnace" && this.baseTab === "furnace") {
+      const go = this.btn("开始批量训练", () => this.beginTraining());
+      go.disabled = !this.trainDraft.sampleIds.length;
+      node.querySelector(".g-ok")?.before(go);
+    }
+    return node;
   }
 
   private basePanel(): HTMLElement {
@@ -865,8 +939,9 @@ export class GameApp {
       box.append(el("p", { class: "note", text: `这一炉会吃掉：${picked.map((s) => `${s.label} ${plan.find((x) => x.id === s.id)!.take}`).join("，")}。` }));
     }
     const go = this.btn("开始批量训练", () => this.beginTraining());
+    go.setAttribute("data-guide", "train-go");
     if (!this.trainDraft.sampleIds.length) go.disabled = true;
-    box.append(el("div", { class: "row", style: "margin-top:16px" }, go));
+    box.append(el("div", { class: "row sticky-go" }, go));
     return box;
   }
 
@@ -994,7 +1069,9 @@ export class GameApp {
     if (this.scene) this.scene.paused = true;
     const best = report.best;
     const recButtons = el("div", { class: "row" });
-    recButtons.append(this.btn("把首选存进档案", () => this.askSave(templates.find((t) => t.id === best.templateId)!, "best")));
+    const saveBest = this.btn("把首选存进档案", () => this.askSave(templates.find((t) => t.id === best.templateId)!, "best"));
+    saveBest.setAttribute("data-guide", "save-best");
+    recButtons.append(saveBest);
     if (report.mutants[0]) {
       recButtons.append(this.btn(`也看看变异：${report.mutants[0].name}`, () => {
         const t = templates.find((x) => x.id === report.mutants[0]!.templateId);
@@ -1044,12 +1121,21 @@ export class GameApp {
         el("div", { class: "cull", style: "margin:0 0 10px" }, el("b", { text: "废弃统计  " }), el("span", { text: report.cull.join("  ·  ") })),
         recButtons,
       );
+      const tip = reportDock(this.campaign, this.hintsOn());
+      const dock = tip ? bindDock(dockEl(tip), () => {
+        markSeen(this.campaign, tip.id);
+        this.persist();
+        this.showReport(report, templates, _cfg);
+      }) : null;
       const sheet = el("div", { class: "report-sheet hit" },
+        dock,
         body,
         foot,
       );
       return el("div", { class: "shade" }, sheet);
     });
+    const tip = reportDock(this.campaign, this.hintsOn());
+    if (tip) pulse(this.ui, tip.pulse);
   }
 
   private askSave(template: Template, why: "best" | "mutant"): void {
@@ -1180,6 +1266,8 @@ export class GameApp {
         );
         const lin = cur.fusedFrom ? `${cur.fusedFrom[0]} ＋ ${cur.fusedFrom[1]}` : (cur.lineage ?? []).length ? `← ${(cur.lineage ?? []).slice(0, 3).join(" ← ")}` : "← 库存原模";
         card.append(el("div", { class: "meta lineage", text: `谱系 ${lin}` }));
+        const trained = trainedOnText(cur);
+        if (trained) card.append(el("div", { class: "meta", text: trained }));
         if (cur.mutations.length) {
           const chips = el("div", { class: "chips" });
           for (const m of cur.mutations) chips.append(el("span", { class: `chip ${m.kind}`, title: AFFIX_BY_ID[m.id]?.blurb ?? m.blurb, text: m.name }));
@@ -1466,18 +1554,22 @@ export class GameApp {
     const over = total > maxMice(c);
     box.append(el("p", { text: `合计 ${total} 只 · 消耗奶酪 ${cost}（现有 ${c.cheese}）${over ? "　超出上限，请减员。" : ""}` }));
 
-    box.append(el("h3", { style: "font-size:18px;margin-top:12px", text: "战役地图" }));
     if (!this.selectedNode || !nodeExists(this.selectedNode)) this.selectedNode = defaultNode(c);
-    box.append(campaignMap(c, { selected: this.selectedNode, onSelect: (id) => { this.selectedNode = id; this.showBase(); } }));
-    const det = nodeDetail(c, this.selectedNode);
-    box.append(det.el);
+    const carry = this.deployPicks.map((p) => findTemplate(c, p.templateId)).filter((x): x is Template => !!x);
+    const det = nodeDetail(c, this.selectedNode, carry);
     const go = this.btn(det.open ? `出征 · ${det.stage.name}（奶酪 ${cost}）` : "尚未解锁", () => {
       if (!det.open || over || total <= 0 || c.cheese < cost) return;
       this.campaign.cheese -= cost;
       this.startStage(det.stage, this.deployFromPicks(false), false, true);
     });
+    go.setAttribute("data-guide", "sortie");
     (go as HTMLButtonElement).disabled = !det.open || over || total <= 0 || c.cheese < cost;
-    box.append(el("div", { class: "row" }, go));
+    box.append(det.el);
+    box.append(el("div", { class: "row", style: "margin:8px 0 4px" }, go));
+    box.append(el("h3", { style: "font-size:18px;margin-top:12px", text: "战役地图" }));
+    const map = campaignMap(c, { selected: this.selectedNode, onSelect: (id) => { this.selectedNode = id; this.showBase(); } });
+    map.setAttribute("data-guide", "map");
+    box.append(map);
     return box;
   }
 
@@ -1601,7 +1693,11 @@ export class GameApp {
       const hp = q ? Math.max(0, Math.round((q.hp / q.maxHp) * 100)) : 0;
       return `母后 ${hp}%${q?.cracked ? " · 后背裂开" : ""} · ${sim.stats.time.toFixed(0)} / ${stage.timeLimit} 秒`;
     }
-    return `用时 ${sim.stats.time.toFixed(0)} / ${stage.timeLimit} 秒`;
+    const time = `用时 ${sim.stats.time.toFixed(0)} / ${stage.timeLimit} 秒`;
+    if (stage.tutorialLoss || stage.id === "iron-hill-rematch") {
+      return `${time}　正面 ${sim.stats.frontHits} / 侧后 ${sim.stats.rearHits}`;
+    }
+    return time;
   }
 
   private debugText(sim: BattleSim): string {
@@ -1629,6 +1725,38 @@ export class GameApp {
       fn();
     });
     return b;
+  }
+
+  private refreshCurrent(): void {
+    if (this.screen === "base") this.showBase();
+    else if (this.screen === "title") this.showTitle();
+    else if (this.screen === "battle" && this.lastSim && this.lastStage) this.renderHud(this.lastSim, this.lastStage);
+    else if (this.screen === "report" && this.report) this.showReport(this.report, this.trained, this.asCfg());
+    else if (this.screen === "brief") this.showBrief(0);
+  }
+
+  private showRecap(): void {
+    this.recapFrom = this.screen;
+    const back = () => {
+      const from = this.recapFrom;
+      if (from === "title") this.showTitle();
+      else if (from === "base") this.showBase();
+      else if (from === "brief") this.showBrief(0);
+      else if (from === "battle" && this.lastSim && this.lastStage) {
+        this.screen = "battle";
+        this.renderHud(this.lastSim, this.lastStage);
+      } else if (from === "report" && this.report) this.showReport(this.report, this.trained, this.asCfg());
+      else this.showTitle();
+    };
+    this.render(() =>
+      el("div", { class: "shade" },
+        el("div", { class: "modal hit recap" },
+          el("h2", { text: "怎么玩" }),
+          ...RECAP_SECTIONS.flatMap((s) => [el("div", { class: "step", text: s.k }), ...s.lines.map((line) => el("p", { text: line }))]),
+          el("div", { class: "row", style: "margin-top:12px" }, this.btn("关闭", back)),
+        ),
+      ),
+    );
   }
 
   private applySettings(): void {
@@ -1665,13 +1793,23 @@ export class GameApp {
         b.addEventListener("click", () => { s.speed = v; this.applySettings(); build(); });
         speed.append(b);
       }
+      const hints = el("input", { type: "checkbox" }) as HTMLInputElement;
+      hints.checked = s.hints;
+      hints.addEventListener("change", () => { s.hints = hints.checked; this.applySettings(); this.refreshCurrent(); });
+      const recap = el("button", { class: "btn ghost small" }, "重看开场说明");
+      recap.addEventListener("click", () => {
+        panel.classList.add("hidden");
+        this.showRecap();
+      });
       panel.append(
         el("b", { text: "设置" }),
         el("label", {}, el("span", { text: "音量" }), vol),
         el("label", {}, mute, el("span", { text: "静音（快捷键 M）" })),
         el("label", {}, el("span", { text: "战斗速度" }), speed),
         el("label", {}, fx, el("span", { text: "减少特效（不震屏、少粒子、不飘字）" })),
-        el("p", { class: "meta", text: "音效全部由浏览器现场合成。设置只存在这台浏览器里。" }),
+        el("label", {}, hints, el("span", { text: "流程提示（战场教学、工坊下一步）" })),
+        recap,
+        el("p", { class: "meta", text: "音效全部由浏览器现场合成。设置只存在这台浏览器里。关掉流程提示后，战场上随战况出现的短句还在。" }),
       );
     };
     build();

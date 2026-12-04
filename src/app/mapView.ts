@@ -4,6 +4,8 @@ import { ENEMY_DEFS } from "../sim/catalog";
 import { ENEMY_LABEL, MODE_LABEL, type EnemyKind, type StageDef, type TerrainKind } from "../sim/types";
 import { el } from "../ui/dom";
 import type { Campaign } from "./state";
+import type { Template } from "../sim/types";
+import { stageAdvice } from "./guide";
 
 const TERRAIN_WORD: Record<TerrainKind, string> = {
   rock: "石崖（挡路）",
@@ -81,7 +83,7 @@ export function campaignMap(c: Campaign, cb: MapCallbacks): HTMLElement {
   return board;
 }
 
-export function nodeDetail(c: Campaign, id: string): { el: HTMLElement; open: boolean; stage: StageDef } {
+export function nodeDetail(c: Campaign, id: string, deploy: Template[] = []): { el: HTMLElement; open: boolean; stage: StageDef } {
   const n = nodeOf(id)!;
   const stage = getStage(id);
   const open = c.unlocked.includes(id);
@@ -111,6 +113,8 @@ export function nodeDetail(c: Campaign, id: string): { el: HTMLElement; open: bo
     rareSummary(stage) ? el("p", { class: "meta rare", text: rareSummary(stage) }) : null,
     rewardText ? el("p", { class: "meta reward", text: rewardText }) : null,
   ];
+  const adv = stageAdvice(c, id, deploy);
+  if (adv) parts.push(el("p", { class: `advice ${adv.kind}`, text: adv.text }));
   for (const x of parts) if (x) box.append(x);
   return { el: box, open, stage };
 }

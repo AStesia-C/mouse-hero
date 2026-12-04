@@ -131,12 +131,14 @@ export interface Settings {
   muted: boolean;
   speed: 1 | 2;
   reducedFx: boolean;
+  /** Contextual flow hints (stepper, base dock, first-battle teaching). Default on. */
+  hints: boolean;
 }
 
 const KEY = "mouse-hero-settings";
 
 export function loadSettings(): Settings {
-  const def: Settings = { volume: 0.5, muted: false, speed: 1, reducedFx: false };
+  const def: Settings = { volume: 0.5, muted: false, speed: 1, reducedFx: false, hints: true };
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return def;
@@ -146,6 +148,7 @@ export function loadSettings(): Settings {
       muted: !!s.muted,
       speed: s.speed === 2 ? 2 : 1,
       reducedFx: !!s.reducedFx,
+      hints: s.hints !== false,
     };
   } catch {
     return def;

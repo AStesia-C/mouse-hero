@@ -101,6 +101,8 @@ export interface Template {
   fusedFrom?: [string, string];
   /** Affix ids gained in this generation (vs inherited). */
   fresh?: string[];
+  /** Enemy kinds this template was actually trained against (furnace samples). */
+  trainedOn?: EnemyKind[];
 }
 
 export interface TemplateScores {

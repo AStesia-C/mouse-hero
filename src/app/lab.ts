@@ -267,6 +267,7 @@ export function fuse(a: Template, b: Template, serial: number): Template {
     fresh: [],
     lineage,
     fusedFrom: [a.name, b.name],
+    trainedOn: [...new Set([...(a.trainedOn ?? []), ...(b.trainedOn ?? [])])],
     origin: "trained",
     scores: undefined,
     notes: undefined,

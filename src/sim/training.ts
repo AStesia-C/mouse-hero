@@ -131,6 +131,7 @@ function mutateOne(cfg: TrainConfig, target: TraitVec, rng: Rng, index: number):
     origin: mutations.some((m) => m.kind === "weird") ? "mutant" : "trained",
     candidateIndex: index,
     notes: (fresh.length ? AFFIX_BY_ID[fresh[0]!]?.blurb : undefined) ?? base.notes,
+    trainedOn: [...new Set([...(base.trainedOn ?? []), ...cfg.samples.map((s) => s.enemy)])],
   });
 }
 
