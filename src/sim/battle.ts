@@ -266,6 +266,8 @@ export class BattleSim {
 
     this.rebuildHash();
     this.updateMice(t);
+    this.resolveCrowding();
+    this.rebuildHash();
     this.updateEnemies(t);
     this.updateHazards(t);
     this.refreshStats();
@@ -517,8 +519,83 @@ export class BattleSim {
     }
   }
 
+  /**
+   * Hard volume resolve after steering. One cheap spatial-hash pass keeps ~500
+   * mice from collapsing into a single pixel without per-mouse A*.
+   */
+  private resolveCrowding(): void {
+    this.mouseHash.clear();
+    for (const m of this.mice) {
+      if (!m.alive) continue;
+      this.mouseHash.insert(m.id, m.x, m.y);
+    }
+    const minDist = 18;
+    const min2 = minDist * minDist;
+    for (let pass = 0; pass < 2; pass++) {
+    if (pass === 1) {
+      this.mouseHash.clear();
+      for (const m of this.mice) if (m.alive) this.mouseHash.insert(m.id, m.x, m.y);
+    }
+    for (const m of this.mice) {
+      if (!m.alive) continue;
+      const nN = Math.min(12, this.mouseHash.query(m.x, m.y, minDist, m.id, this.nb));
+      for (let i = 0; i < nN; i++) {
+        const o = this.mice[this.nb[i]!]!;
+        if (!o.alive || o.id <= m.id) continue;
+        let dx = o.x - m.x;
+        let dy = o.y - m.y;
+        let d2 = dx * dx + dy * dy;
+        if (d2 >= min2) continue;
+        if (d2 < 1e-6) {
+          dx = 0.7;
+          dy = (m.id & 1) ? 0.5 : -0.5;
+          d2 = dx * dx + dy * dy;
+        }
+        const d = Math.sqrt(d2);
+        const pen = (minDist - d) * 0.5;
+        const ux = dx / d;
+        const uy = dy / d;
+        m.x -= ux * pen;
+        m.y -= uy * pen;
+        o.x += ux * pen;
+        o.y += uy * pen;
+        m.vx -= ux * pen * 10;
+        m.vy -= uy * pen * 10;
+        o.vx += ux * pen * 10;
+        o.vy += uy * pen * 10;
+      }
+    }
+    } // passes
+    // Solid enemy hulls: mice never sit inside crab / queen / beetle bodies.
+    for (const m of this.mice) {
+      if (!m.alive) continue;
+      for (const e of this.enemies) {
+        if (!e.alive || e.captured || e.escaped || e.structure) continue;
+        const dx = m.x - e.x;
+        const dy = m.y - e.y;
+        const min = e.radius + m.radius * 0.9;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= min * min) continue;
+        if (d2 < 1e-6) {
+          m.x += Math.cos(m.slot) * min;
+          m.y += Math.sin(m.slot) * min;
+          continue;
+        }
+        const d = Math.sqrt(d2);
+        const pen = min - d;
+        m.x += (dx / d) * pen;
+        m.y += (dy / d) * pen;
+        m.vx += (dx / d) * pen * 6;
+        m.vy += (dy / d) * pen * 6;
+      }
+      if (!this.terrain.empty) this.terrain.resolve(m, m.radius);
+      m.x = clamp(m.x, 20, this.width - 20);
+      m.y = clamp(m.y, 30, this.height - 30);
+    }
+  }
+
   private updateMice(dt: number): void {
-    const sepR = 26;
+    const sepR = 34;
     for (const m of this.mice) {
       if (!m.alive) continue;
       m.cd = Math.max(0, m.cd - dt);
@@ -590,11 +667,11 @@ export class BattleSim {
       let fy = 0;
 
       // Boids among mice
-      const nN = this.mouseHash.query(m.x, m.y, 46, m.id, this.nb);
-      let sx = 0, sy = 0, sc = 0;
+      const nN = this.mouseHash.query(m.x, m.y, 52, m.id, this.nb);
+      let sx = 0, sy = 0;
       let ax = 0, ay = 0, ac = 0;
       let cx = 0, cy = 0, cc = 0;
-      const capN = Math.min(nN, 12);
+      const capN = Math.min(nN, 14);
       let sepMul = w.separation * (this.scatterT > 0 ? 2.8 : 1);
       if (w.preSpread > 0.3 && this.poisonAhead(m, 160)) {
         sepMul += w.preSpread * 1.4;
@@ -605,13 +682,18 @@ export class BattleSim {
         const dx = m.x - o.x;
         const dy = m.y - o.y;
         const d2 = dx * dx + dy * dy;
-        if (d2 < 1e-4) continue;
+        if (d2 < 1e-6) {
+          sx += (m.id & 1 ? 1 : -1) * 4;
+          sy += (m.id & 2 ? 1 : -1) * 4;
+          continue;
+        }
         const d = Math.sqrt(d2);
         if (d < sepR) {
-          const s = (sepR - d) / sepR;
+          // Sum 1/d falloff (do not average — crowding used to cancel itself out).
+          const soft = m.radius + o.radius + 8;
+          const s = d < soft ? (soft - d) / (d * d + 1.5) : ((sepR - d) / sepR) * (0.45 / (d + 2));
           sx += (dx / d) * s;
           sy += (dy / d) * s;
-          sc++;
         }
         if (d < 44) {
           ax += o.vx;
@@ -622,10 +704,8 @@ export class BattleSim {
           cc++;
         }
       }
-      if (sc > 0) {
-        fx += (sx / sc) * 220 * sepMul;
-        fy += (sy / sc) * 220 * sepMul;
-      }
+      fx += sx * 720 * sepMul;
+      fy += sy * 720 * sepMul;
       if (ac > 0) {
         ax /= ac;
         ay /= ac;
@@ -644,6 +724,7 @@ export class BattleSim {
       }
       const tgt = m.target >= 0 ? this.enemies[m.target] : undefined;
       if (tgt && m.weights.flank > 0.3 && this.isBehind(m, tgt)) cohMul *= 0.2;
+      if (tgt && dist(m.x, m.y, tgt.x, tgt.y) < tgt.radius + 55) cohMul *= 0.22;
       if (cc > 0) {
         cx = cx / cc - m.x;
         cy = cy / cc - m.y;
@@ -690,16 +771,20 @@ export class BattleSim {
         seekX = seek.x;
         seekY = seek.y;
         const back = m.kiteT > 0 ? -0.85 : 1;
-        fx += seek.x * 210 * w.seek * back;
-        fy += seek.y * 210 * w.seek * back;
+        const dBody0 = dist(m.x, m.y, target.x, target.y);
+        // Once on the bite ring, stop yanking into the same pixel — let seats + separation hold.
+        const ringHold = dBody0 < target.radius + m.attackRange + 10 ? 0.32 : 1;
+        fx += seek.x * 210 * w.seek * back * ringHold;
+        fy += seek.y * 210 * w.seek * back * ringHold;
 
-        // Keep a little pressure off the solid body
-        const dBody = dist(m.x, m.y, target.x, target.y);
-        const minD = target.radius + m.radius - 1;
-        if (dBody < minD && dBody > 0.01) {
-          const push = (minD - dBody) / minD;
-          fx += ((m.x - target.x) / dBody) * 280 * push;
-          fy += ((m.y - target.y) / dBody) * 280 * push;
+        // Soft body of the current target — stay on the attack ring, not inside.
+        const dBody = dBody0;
+        const minD = target.radius + m.radius + 3;
+        if (dBody < minD + 14 && dBody > 0.01) {
+          const push = (minD + 14 - dBody) / (minD + 14);
+          const k = dBody < minD ? 520 : 240;
+          fx += ((m.x - target.x) / dBody) * k * push * push;
+          fy += ((m.y - target.y) / dBody) * k * push * push;
         }
       } else if (this.enemies.length === 0) {
         const cx = this.width * 0.42;
@@ -715,6 +800,29 @@ export class BattleSim {
       if (!this.terrain.empty && this.terrain.rockSteer(m.x, m.y, m.radius, seekX, seekY, STEER_TMP)) {
         fx += STEER_TMP.x;
         fy += STEER_TMP.y;
+      }
+
+      // Flow around solid enemy bodies (cheap: few enemies, no A*).
+      for (const e of this.enemies) {
+        if (!e.alive || e.captured || e.escaped) continue;
+        if (target && e.id === target.id) continue;
+        const dx = m.x - e.x;
+        const dy = m.y - e.y;
+        const avoid = e.radius + 14 + (e.radius > 28 ? 10 : 0);
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= avoid * avoid || d2 < 1e-4) continue;
+        const d = Math.sqrt(d2);
+        const awayX = dx / d;
+        const awayY = dy / d;
+        const into = -(seekX * awayX + seekY * awayY);
+        const fall = (avoid - d) / avoid;
+        if (into > 0.05 || d < e.radius + m.radius + 2) {
+          fx += awayX * 340 * fall * fall;
+          fy += awayY * 340 * fall * fall;
+          // Prefer the mouse's wing side so rivers don't cross through the body.
+          fx += -awayY * m.wing * 110 * fall;
+          fy += awayX * m.wing * 110 * fall;
+        }
       }
 
       // Soft bounds
@@ -850,6 +958,33 @@ export class BattleSim {
         // Untrained: insist on the glowing front. Wrapping is incidental, not a tactic.
         tx = e.x + fx * (e.radius + 4);
         ty = e.y + (m.wing * 6);
+      }
+    }
+
+    // Close in: sit on a personal seat of the attack ring so the swarm does not
+    // collapse onto one pixel of the shell (slot is stable per mouse).
+    {
+      const dMe = Math.hypot(m.x - e.x, m.y - e.y);
+      const seatR = e.radius + m.radius + 5;
+      const band = seatR + m.attackRange + 20;
+      if (dMe < band) {
+        const flank = w.flank + w.weakspot * 0.45;
+        let a = m.slot;
+        if (m.role === "shield") a = e.facing + ((m.slot / Math.PI) - 1) * 0.55;
+        else if (e.structure) a = m.slot;
+        else if (flank > 0.22 && (e.kind === "beetle" || e.kind === "queen")) {
+          a = e.facing + Math.PI + ((m.slot / Math.PI) - 1) * 0.95;
+        } else if (e.traits.large > 0.5 && w.surround > 0.28) {
+          a = e.facing + Math.PI * 0.35 + (m.slot / (Math.PI * 2)) * Math.PI * 1.3;
+        } else {
+          // Front-biased seats with a little personal spread so they do not stack.
+          a = e.facing + ((m.slot / Math.PI) - 1) * 0.7;
+        }
+        const seatX = e.x + Math.cos(a) * seatR;
+        const seatY = e.y + Math.sin(a) * seatR;
+        const blend = Math.min(1, Math.max(0, (band - dMe) / Math.max(12, m.attackRange + 20)));
+        tx = tx * (1 - blend) + seatX * blend;
+        ty = ty * (1 - blend) + seatY * blend;
       }
     }
 

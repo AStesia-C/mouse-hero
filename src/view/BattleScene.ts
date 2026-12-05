@@ -37,6 +37,16 @@ const RARE_TINT: Record<string, number> = {
   bomber: 0xffa0ff,
 };
 
+/** Side/¾-view sprites (feet at the bottom of the texture). Full rotation by facing
+ *  flips them upside-down when heading left — mirror with flipX and only lean. */
+const SIDE_VIEW_ENEMY = new Set(["frog", "wagon"]);
+
+function applySideFacing(sprite: Phaser.GameObjects.Image, facing: number, wobble = 0): void {
+  const left = Math.cos(facing) < 0;
+  sprite.setFlipX(left);
+  sprite.setRotation(Math.sin(facing) * 0.35 + wobble);
+}
+
 interface MouseGO {
   shadow: Phaser.GameObjects.Image;
   sprite: Phaser.GameObjects.Image;
@@ -282,11 +292,13 @@ export class BattleScene extends Phaser.Scene {
           // Tumble: a little hop, a spin and a flop onto the side.
           const spin = (Math.random() < 0.5 ? -1 : 1) * (0.8 + Math.random() * 0.9);
           go.sprite.setPosition(m.x, m.y);
+          applySideFacing(go.sprite, m.facing, 0);
+          const tumbleFrom = go.sprite.rotation;
           if (this.reducedFx) {
-            go.sprite.setAlpha(0.8).setRotation(m.facing + spin);
+            go.sprite.setAlpha(0.8).setRotation(tumbleFrom + spin);
           } else {
             this.tweens.add({ targets: go.sprite, y: m.y - 7, duration: 110, yoyo: true, ease: "Quad.Out" });
-            this.tweens.add({ targets: go.sprite, rotation: m.facing + spin, scaleY: MOUSE_SCALE * 0.7, alpha: 0.8, duration: 260, ease: "Quad.Out" });
+            this.tweens.add({ targets: go.sprite, rotation: tumbleFrom + spin, scaleY: MOUSE_SCALE * 0.7, alpha: 0.8, duration: 260, ease: "Quad.Out" });
             if (i % 2 === 0) this.burst(m.x, m.y, ASSETS.puff, 3, 0xdfc48a);
           }
         }
@@ -301,7 +313,7 @@ export class BattleScene extends Phaser.Scene {
       let oy = -bob;
       let sx = MOUSE_SCALE * (1 + 0.1 * run + 0.05 * step * run);
       let sy = MOUSE_SCALE * (1 - 0.06 * run - 0.04 * Math.abs(step) * run);
-      let rot = m.facing + step * 0.12 * run;
+      let wobble = step * 0.12 * run;
       if (m.attacking > 0) {
         // Lunge forward on the bite, net mice wind up a throw.
         const k = Math.min(1, m.attacking / 0.18);
@@ -310,16 +322,16 @@ export class BattleScene extends Phaser.Scene {
         oy += Math.sin(m.facing) * lunge;
         sx *= 1 + 0.16 * k;
         sy *= 1 - 0.06 * k;
-        if (m.role === "net") rot += Math.sin(now0 / 40) * 0.35 * k;
+        if (m.role === "net") wobble += Math.sin(now0 / 40) * 0.35 * k;
       }
       if (m.pauseT > 0) {
-        rot = m.facing + Math.sin(now0 / 110 + i) * 0.22;
+        wobble = Math.sin(now0 / 110 + i) * 0.22;
         sx = sy = MOUSE_SCALE;
         oy = 0;
       }
       go.sprite.setPosition(m.x + ox, m.y + oy);
       go.shadow.setPosition(m.x, m.y + 7).setScale(0.45 * (1 - bob * 0.05));
-      go.sprite.setRotation(rot);
+      applySideFacing(go.sprite, m.facing, wobble);
       go.sprite.setDepth(5 + m.y / 10000);
       if (m.flash > 0) go.sprite.setTint(0xff9a86);
       else if (go.tint) go.sprite.setTint(go.tint);
@@ -368,7 +380,15 @@ export class BattleScene extends Phaser.Scene {
       const hop = e.kind === "frog" ? Math.max(0, Math.sin(go.phase * 0.7)) * Math.min(1, es / 30) * 8 : 0;
       go.sprite.setPosition(e.x, e.y - hop - Math.abs(gait) * (e.kind === "ant" ? 1 : 1.6));
       go.shadow.setPosition(e.x, e.y + (e.kind === "tower" ? 4 : 14));
-      go.sprite.setRotation(e.structure ? 0 : e.facing + gait * 0.07 + stunWob);
+      if (e.structure) {
+        go.sprite.setFlipX(false);
+        go.sprite.setRotation(0);
+      } else if (SIDE_VIEW_ENEMY.has(e.kind)) {
+        applySideFacing(go.sprite, e.facing, gait * 0.07 + stunWob);
+      } else {
+        go.sprite.setFlipX(false);
+        go.sprite.setRotation(e.facing + gait * 0.07 + stunWob);
+      }
       if (e.kind !== "bomber" && e.kind !== "tower" && e.kind !== "slime") {
         const breathe = e.boss ? 1 + Math.sin(this.time.now / 600) * 0.025 : 1;
         const punch = go.hitT > 0 ? 1.05 : 1;
@@ -719,6 +739,82 @@ export class BattleScene extends Phaser.Scene {
         visibleW: this.cameras.main.width / this.cameras.main.zoom,
         visibleH: this.cameras.main.height / this.cameras.main.zoom,
       }),
+      /** Pan/zoom the camera; disables auto-fit until the next battle. */
+      focus: (x: number, y: number, zoom = 1.35) => {
+        this.userFramed = true;
+        const cam = this.cameras.main;
+        cam.setZoom(Phaser.Math.Clamp(zoom, 0.2, 2.2));
+        cam.centerOn(x, y);
+      },
+      /** Pick a living mouse whose facing is mostly left; returns world pos or null. */
+      leftMouse: () => {
+        const sim = this.sim;
+        if (!sim) return null;
+        let best: { x: number; y: number; facing: number } | null = null;
+        for (const m of sim.mice) {
+          if (!m.alive) continue;
+          if (Math.cos(m.facing) > -0.35) continue;
+          if (!best || m.x < best.x) best = { x: m.x, y: m.y, facing: m.facing };
+        }
+        return best;
+      },
+      /** Fraction of living mice that share a <thresh cell with another (pair density). */
+      facingAudit: () => {
+        let leftOk = 0, leftBad = 0, rightOk = 0, rightBad = 0;
+        const samples: { facing: number; flip: boolean; rot: number }[] = [];
+        if (!this.sim) return { leftOk, leftBad, rightOk, rightBad, samples };
+        for (let i = 0; i < this.sim.mice.length; i++) {
+          const m = this.sim.mice[i]!;
+          const go = this.miceGO[i];
+          if (!m.alive || !go || go.dead) continue;
+          const flip = !!go.sprite.flipX;
+          const rot = go.sprite.rotation as number;
+          const left = Math.cos(m.facing) < 0;
+          const upright = Math.abs(rot) < 0.75;
+          if (left) {
+            if (flip && upright) leftOk++;
+            else {
+              leftBad++;
+              if (samples.length < 10) samples.push({ facing: +m.facing.toFixed(2), flip, rot: +rot.toFixed(2) });
+            }
+          } else if (!flip && upright) rightOk++;
+          else {
+            rightBad++;
+            if (samples.length < 10) samples.push({ facing: +m.facing.toFixed(2), flip, rot: +rot.toFixed(2) });
+          }
+        }
+        return { leftOk, leftBad, rightOk, rightBad, samples };
+      },
+      overlap: (thresh = 12) => {
+        const sim = this.sim;
+        if (!sim) return { pairs: 0, checked: 0, insideEnemy: 0 };
+        const live = sim.mice.filter((m) => m.alive);
+        let pairs = 0;
+        let checked = 0;
+        const t2 = thresh * thresh;
+        for (let i = 0; i < live.length; i++) {
+          const a = live[i]!;
+          for (let j = i + 1; j < live.length; j++) {
+            const b = live[j]!;
+            const dx = a.x - b.x;
+            const dy = a.y - b.y;
+            if (dx * dx + dy * dy > 40 * 40) continue;
+            checked++;
+            if (dx * dx + dy * dy < t2) pairs++;
+          }
+        }
+        let insideEnemy = 0;
+        for (const m of live) {
+          for (const e of sim.enemies) {
+            if (!e.alive || e.structure) continue;
+            const dx = m.x - e.x;
+            const dy = m.y - e.y;
+            const min = e.radius * 0.85;
+            if (dx * dx + dy * dy < min * min) insideEnemy++;
+          }
+        }
+        return { pairs, checked, insideEnemy, live: live.length };
+      },
     };
   }
 
