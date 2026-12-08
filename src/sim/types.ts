@@ -190,6 +190,9 @@ export interface TerrainPatch {
 }
 
 export interface BattleStats {
+  /** Second the reserve joined, and why (lost / near / time); -1 if there was none. */
+  reserveAt: number;
+  reserveWhy: string;
   miceStart: number;
   miceAlive: number;
   enemiesStart: number;

@@ -20,9 +20,27 @@ import { copyTraits, copyWeights, fitness } from "./traits";
 import { Terrain } from "./terrain";
 import { ENEMY_LABEL } from "./types";
 
+/**
+ * Pre-battle post for a deploy group. "auto" keeps the default pincer layout;
+ * the others only change where the group starts, when it joins and what it prefers.
+ */
+export type Post = "auto" | "van" | "wings" | "reserve" | "siege";
+export const POST_CODE: Record<Post, number> = { auto: 0, van: 1, wings: 2, reserve: 3, siege: 4 };
+export const POST_LABEL: Record<Post, string> = { auto: "自动", van: "先锋", wings: "两翼", reserve: "预备", siege: "拆塔" };
+export const POST_HOW: Record<Post, string> = {
+  auto: "按兵种自动排成钳形",
+  van: "站最前，先接敌",
+  wings: "贴着上下两边走，咬自己那半边的敌人",
+  reserve: "在后方待命，前线折损三成或敌人逼近时投入",
+  siege: "无视别的目标，先拆塔和建筑",
+};
+/** Reserve holds this long at most before joining on its own. */
+export const RESERVE_HOLD = 18;
+
 export interface DeployGroup {
   template: Template;
   count: number;
+  post?: Post;
 }
 
 export interface BattleConfig {
@@ -77,6 +95,9 @@ export interface SimMouse {
   af: number;
   syn: number;
   shoutT: number;
+  /** Post code (POST_CODE) and seconds left in reserve. */
+  post: number;
+  hold: number;
 }
 
 /** Cheese per kill (×2 for a live capture). The queen pays through the boss bonus instead. */
@@ -273,6 +294,7 @@ export class BattleSim {
     this.recent.length = 0;
 
     this.rebuildHash();
+    this.checkReserve();
     this.updateMice(t);
     this.resolveCrowding();
     this.rebuildHash();
@@ -287,6 +309,9 @@ export class BattleSim {
     this.recent.length = 0;
     return out;
   }
+
+  private frontStart = 0;
+  private reserveLeft = 0;
 
   livingMice(): number {
     let n = 0;
@@ -332,6 +357,53 @@ export class BattleSim {
     this.placeBand(shields, spawnX0 + 70, spawnW * 0.85, marginY + span * 0.32, span * 0.36);
     this.placeBand(nets, spawnX0 - 10, spawnW * 0.8, marginY + span * 0.38, span * 0.24);
     this.placeBand(records, spawnX0 - 40, spawnW * 0.7, marginY + span * 0.4, span * 0.2);
+  }
+
+  /** Overrides the default layout for groups given an explicit post. No RNG, so auto-only battles are unchanged. */
+  private layoutPosts(): void {
+    const marginY = 80;
+    const span = this.height - marginY * 2;
+    const of = (code: number) => this.mice.filter((m) => m.post === code);
+    const van = of(1);
+    const wings = of(2);
+    const reserve = of(3);
+    const siege = of(4);
+    this.placeBand(van, 470, 150, marginY + span * 0.28, span * 0.44);
+    const half = Math.ceil(wings.length / 2);
+    wings.forEach((m, i) => { m.wing = i < half ? 1 : -1; });
+    this.placeBand(wings.filter((m) => m.wing > 0), 260, 300, marginY - 20, span * 0.18);
+    this.placeBand(wings.filter((m) => m.wing < 0), 260, 300, marginY + span * 0.82 + 20, span * 0.18);
+    this.placeBand(reserve, 50, 120, marginY + span * 0.3, span * 0.4);
+    for (const m of reserve) m.hold = RESERVE_HOLD;
+    this.placeBand(siege, 330, 200, marginY + span * 0.4, span * 0.2);
+    let front = 0;
+    for (const m of this.mice) if (m.post !== 3) front++;
+    this.frontStart = front;
+    this.reserveLeft = reserve.length;
+  }
+
+  /** Release the reserve when the front has lost 30%, an enemy closes in, or the hold runs out. */
+  private checkReserve(): void {
+    if (this.reserveLeft <= 0) return;
+    let held = 0;
+    let frontAlive = 0;
+    let rx = 0, ry = 0;
+    for (const m of this.mice) {
+      if (!m.alive) continue;
+      if (m.hold > 0) { held++; rx += m.x; ry += m.y; } else if (m.post !== 3) frontAlive++;
+    }
+    if (held === 0) { this.reserveLeft = 0; return; }
+    rx /= held; ry /= held;
+    const lost = this.frontStart > 0 && frontAlive < this.frontStart * 0.7;
+    const near = this.nearestEnemy(rx, ry, 170) >= 0;
+    const timeUp = this.time >= RESERVE_HOLD;
+    if (!lost && !near && !timeUp) return;
+    for (const m of this.mice) if (m.hold > 0) m.hold = 0;
+    this.reserveLeft = 0;
+    this.stats.reserveAt = Math.round(this.time);
+    this.stats.reserveWhy = lost ? "lost" : near ? "near" : "time";
+    const why = lost ? "前线折了三成" : near ? "敌人摸到了后方" : "等满了时间";
+    this.alert("reserve", `预备队投入（${why}），${held} 只`, 5, rx, ry, "alert");
   }
 
   private placeBand(mice: SimMouse[], x0: number, w: number, y0: number, h: number): void {
@@ -410,6 +482,8 @@ export class BattleSim {
           af: 0,
           syn: 0,
           shoutT: 0,
+          post: POST_CODE[g.post ?? "auto"],
+          hold: 0,
         };
         const ids = m.aff;
         m.af = affixBits(ids);
@@ -426,6 +500,7 @@ export class BattleSim {
     this.miceStart = spawned;
     this.gluttons = this.mice.filter((m) => m.af & AB.glutton).length;
     this.layoutSpawn();
+    this.layoutPosts();
     if (!this.terrain.empty) for (const m of this.mice) this.terrain.resolve(m, m.radius + 2);
 
     // Enemies on the eastern third. Wagons start mid-west and run east.
@@ -621,6 +696,14 @@ export class BattleSim {
           this.hurtMouse(m, 0.01, "bramble");
           continue;
         }
+      }
+
+      if (m.hold > 0 && !this.retreat) {
+        m.hold -= dt;
+        m.vx *= 0.8;
+        m.vy *= 0.8;
+        this.integrate(m, dt);
+        continue;
       }
 
       if (m.af !== 0 && !this.retreat) {
@@ -1855,7 +1938,9 @@ export class BattleSim {
         if (ratio > 0.25 && ratio < 0.7) d2 *= 0.65;
         if (ratio < 0.18) d2 *= 1.3; // leave the almost-dead if we want captures? actually dangerous
       }
-      if (e.structure) {
+      if (m.post === 4) d2 *= e.structure ? 0.02 : 4;
+      else if (m.post === 2 && (m.wing < 0) !== (e.y > this.height * 0.5)) d2 *= 1.8;
+      if (e.structure && m.post !== 4) {
         const quota = m.weights.siege * 0.55 + Math.max(0, m.adapt.structure) * 0.2;
         d2 *= m.hash < quota ? 0.12 : 2.2;
       }
@@ -2232,6 +2317,8 @@ export class BattleSim {
 
 function emptyStats(): BattleStats {
   return {
+    reserveAt: -1,
+    reserveWhy: "",
     miceStart: 0,
     miceAlive: 0,
     enemiesStart: 0,

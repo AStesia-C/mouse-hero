@@ -1,6 +1,6 @@
 import Phaser from "phaser";
 import { BattleScene } from "../view/BattleScene";
-import { BattleSim, type DeployGroup } from "../sim/battle";
+import { BattleSim, POST_CODE, POST_HOW, POST_LABEL, RESERVE_HOLD, type DeployGroup, type Post } from "../sim/battle";
 import { STAGES, getStage } from "../sim/stages";
 
 function debugSword(field?: string): Template {
@@ -16,6 +16,9 @@ function debugSword(field?: string): Template {
   };
   return { ...t, name: `参照·${field}`, weights: { ...t.weights, ...(extra[field] ?? {}) } };
 }
+
+type DeployPick = { templateId: string; count: number; post?: Post };
+const POSTS: Post[] = ["auto", "van", "wings", "reserve", "siege"];
 
 function nodeExists(id: string): boolean {
   return STAGES.some((s) => s.id === id);
@@ -167,7 +170,7 @@ export class GameApp {
   private report: ReportCard | null = null;
   private lastFuel = 0;
   private trained: Template[] = [];
-  private deployPicks: { templateId: string; count: number }[] = [];
+  private deployPicks: DeployPick[] = [];
   private worker: Worker | null = null;
   private coach = "";
   private battleBeat = 0;
@@ -742,6 +745,7 @@ export class GameApp {
         ),
         reward ? el("p", { class: "note reward", text: `首次通关：奶酪 +${reward.cheese}，生物质 +${reward.biomass}（${reward.note}）。` }) : null,
         el("p", { class: "note", text: `入库：${incoming.map((s) => `${s.label} ×${s.count}`).join("，") || "无"}。奶酪 +${paid.cheese}，生物质 +${paid.biomass}（来自 ${fmt(st.miceAlive)} 只回营的鼠）。` }),
+        this.postLine(sim, deploy),
         paid.share < 1 ? el("p", { class: "note", text: `这里已经打过 ${(this.campaign.runs[stage.id] ?? 1) - 1} 次，战利品按 ${Math.round(paid.share * 100)}% 发放（本场原值 奶酪 ${st.cheeseLoot} · 生物质 ${st.biomassLoot}）。` }) : null,
         merged.dropped > 0 ? el("p", { class: "note", text: `样本柜每叠上限 ${stackCap(this.campaign)}：溢出的 ${fmt(merged.dropped)} 份被压实丢弃。冷库升级可以放宽。` }) : null,
         affLines.length ? el("div", { class: "aff-debrief" }, el("b", { text: "词条实况　" }), el("span", { text: affLines.join("；") })) : null,
@@ -1785,6 +1789,23 @@ export class GameApp {
     );
   }
 
+  /** One line per explicit post, from the real per-mouse outcome. Nothing if every group was on auto. */
+  private postLine(sim: BattleSim, deploy: DeployGroup[]): HTMLElement | null {
+    const used = [...new Set(deploy.map((g) => g.post ?? "auto"))].filter((k) => k !== "auto");
+    if (!used.length) return null;
+    const parts: string[] = [];
+    for (const k of used) {
+      const code = POST_CODE[k];
+      let n = 0, alive = 0;
+      for (const m of sim.mice) if (m.post === code) { n++; if (m.alive) alive++; }
+      if (!n) continue;
+      let extra = "";
+      if (k === "reserve") extra = sim.stats.reserveAt >= 0 ? `，第 ${sim.stats.reserveAt} 秒投入（${sim.stats.reserveWhy === "lost" ? "前线折了三成" : sim.stats.reserveWhy === "near" ? "敌人摸到后方" : "等满时间"}）` : "，没等到投入";
+      parts.push(`${POST_LABEL[k]} ${n} 只回来 ${alive}${extra}`);
+    }
+    return parts.length ? el("p", { class: "note", text: `阵位：${parts.join("；")}。` }) : null;
+  }
+
   private affixDebrief(deploy: DeployGroup[], counters: Record<string, number>): string[] {
     const ids = new Set<string>();
     for (const g of deploy) for (const m of g.template.mutations) ids.add(m.id);
@@ -1811,10 +1832,18 @@ export class GameApp {
     this.deployPicks.forEach((p, idx) => {
       const t = findTemplate(c, p.templateId);
       if (!t) return;
-      const row = el("div", { class: "list-item" },
+      const post = p.post ?? "auto";
+      const posts = el("div", { class: "posts", title: POST_HOW[post] });
+      for (const k of POSTS) {
+        const b = el("button", { class: `post${k === post ? " on" : ""}`, text: POST_LABEL[k], title: POST_HOW[k] });
+        b.addEventListener("click", () => { p.post = k; this.showBase(); });
+        posts.append(b);
+      }
+      const row = el("div", { class: "list-item deploy-pick" },
         el("div", {},
           el("div", { text: `${ROLE_LABEL[t.role]} · ${t.name}` }),
-          el("div", { class: "meta", text: t.origin === "stock" ? "库存" : "档案模板" }),
+          el("div", { class: "meta", text: `${t.origin === "stock" ? "库存" : "档案模板"} · ${POST_LABEL[post]}：${POST_HOW[post]}` }),
+          posts,
         ),
         el("div", { class: "row" },
           qtyBtn("-", () => { p.count = Math.max(0, p.count - 10); this.showBase(); }),
@@ -1826,6 +1855,7 @@ export class GameApp {
       list.append(row);
     });
     box.append(list);
+    box.append(el("p", { class: "note", text: `阵位只决定开场站位、何时入场和先咬谁，不加数值。预备队最多等 ${RESERVE_HOLD} 秒。` }));
 
     const addRow = el("div", { class: "choices", style: "margin-top:10px" });
     for (const t of options) {
@@ -1895,7 +1925,7 @@ export class GameApp {
     return box;
   }
 
-  private defaultPicks(): { templateId: string; count: number }[] {
+  private defaultPicks(): DeployPick[] {
     const trained = this.campaign.archive.find((t) => t && t.role === "sword");
     if (trained) return this.mixWith(trained, 460);
     return [
@@ -1906,7 +1936,7 @@ export class GameApp {
     ];
   }
 
-  private mixWith(sword: Template, total: number): { templateId: string; count: number }[] {
+  private mixWith(sword: Template, total: number): DeployPick[] {
     return [
       { templateId: sword.id, count: Math.round(total * 0.65) },
       { templateId: "stock-shield", count: Math.round(total * 0.18) },
@@ -1926,7 +1956,7 @@ export class GameApp {
       if (p.count <= 0) continue;
       const t = findTemplate(this.campaign, p.templateId);
       if (!t) continue;
-      groups.push({ template: t, count: p.count });
+      groups.push({ template: t, count: p.count, post: p.post ?? "auto" });
     }
     return groups;
   }
