@@ -1,6 +1,6 @@
 import Phaser from "phaser";
 import { BattleScene } from "../view/BattleScene";
-import { ELITES, MAX_TIDE, TIDES, TIDE_LABEL, tideReward, type EliteId } from "../sim/tide";
+import { ELITES, ELITE_IDS, MAX_TIDE, TIDES, TIDE_LABEL, tideReward, type EliteId } from "../sim/tide";
 import { MAX_FALLEN, MAX_VETERANS, foldCaptain, pickVeteran, vetScore, type Veteran } from "../sim/veterans";
 import { BattleSim, POST_CODE, POST_HOW, POST_LABEL, RESERVE_HOLD, type DeployGroup, type Post } from "../sim/battle";
 import { STAGES, getStage } from "../sim/stages";
@@ -106,7 +106,7 @@ import {
   upgradeCost,
   type FacilityId,
 } from "./lab";
-import { AFFIX_BY_ID, affixFact, catalystAffix, synergiesOf } from "../sim/affixes";
+import { AFFIX_BY_ID, SYNERGIES, affixFact, catalystAffix, synergiesOf } from "../sim/affixes";
 import { ENEMY_DEFS } from "../sim/catalog";
 import { runValidation, FIELD_LABEL, type ValField } from "../sim/validate";
 import { sfx, loadSettings, saveSettings, type Settings } from "../audio/sfx";
@@ -724,6 +724,7 @@ export class GameApp {
     const affLines = this.affixDebrief(deploy, st.aff);
     const vetLines = this.updateVeterans(sim, stage);
     const tideLines = this.tideDebrief(sim, stage);
+    const comboLines = this.comboDebrief(sim, stage);
     this.persist();
     const extraStats: HTMLElement[] = [];
     if (st.blastDeaths) extraStats.push(stat("被炸飞", fmt(st.blastDeaths)));
@@ -768,6 +769,7 @@ export class GameApp {
         paid.share < 1 ? el("p", { class: "note", text: `这里${tide > 1 ? `（${TIDE_LABEL[tide]}）` : ""}已经打过 ${(this.campaign.runs[tide > 1 ? `${stage.id}@${tide}` : stage.id] ?? 1) - 1} 次，战利品按 ${Math.round(paid.share * 100)}% 发放（本场原值 奶酪 ${st.cheeseLoot} · 生物质 ${st.biomassLoot}）。` }) : null,
         merged.dropped > 0 ? el("p", { class: "note", text: `样本柜每叠上限 ${stackCap(this.campaign)}：溢出的 ${fmt(merged.dropped)} 份被压实丢弃。冷库升级可以放宽。` }) : null,
         vetLines.length ? el("div", { class: "vet-debrief" }, el("b", { text: "老兵　" }), el("span", { text: vetLines.join("；") })) : null,
+        comboLines.length ? el("p", { class: "note reward", text: comboLines.join("；") }) : null,
         affLines.length ? el("div", { class: "aff-debrief" }, el("b", { text: "词条实况　" }), el("span", { text: affLines.join("；") })) : null,
         firsts.length ? el("p", { class: "note reward", text: `图鉴新页：${firsts.map((k) => ENEMY_LABEL[k]).join("、")}。去「图鉴」看解剖备忘。` }) : null,
         this.spoilNote ? el("p", { class: "note", text: this.spoilNote }) : null,
@@ -945,6 +947,14 @@ export class GameApp {
         this.showBase();
       },
       doFuse: () => this.doFuse(),
+      /** Real battle with a sword template carrying both affixes of a combo. */
+      comboStage: (synId: string, id: string) => {
+        const syn = SYNERGIES.find((x) => x.id === synId);
+        if (!syn) return;
+        const base = stockTemplate("sword");
+        const t: Template = { ...base, id: "combo-" + synId, name: `组合·${syn.name}`, mutations: syn.pair.map((a) => ({ ...AFFIX_BY_ID[a]! })) as Template["mutations"] };
+        this.startStage(getStage(id), [{ template: t, count: 300 }, { template: stockTemplate("shield"), count: 80 }, { template: stockTemplate("net"), count: 50 }, { template: stockTemplate("record"), count: 30 }], true, false);
+      },
       /** Open tides up to t on a stage and pick t for the next sortie. */
       tide: (id: string, t: number) => {
         if (!this.campaign.cleared.includes(id)) this.campaign.cleared.push(id);
@@ -1783,7 +1793,43 @@ export class GameApp {
       grid.append(card);
     }
     box.append(grid);
+    box.append(this.eliteBookBlock());
     return box;
+  }
+
+  /** Elite affixes met on tides, and affix combos seen firing. Unknown entries stay as "？？？". */
+  private eliteBookBlock(): HTMLElement {
+    const c = this.campaign;
+    const met = ELITE_IDS.filter((id) => c.eliteBook[id]);
+    const wrap = el("div", { class: "elite-book" },
+      el("h3", { style: "font-size:18px;margin-top:16px", text: `精英词条 ${met.length} / ${ELITE_IDS.length}` }),
+      el("p", { class: "note", text: "潮位 2、3 才会出现。只记遇到过的：出现几只、倒下几只、在哪初遇。" }),
+    );
+    const grid = el("div", { class: "beast-grid" });
+    for (const id of ELITE_IDS) {
+      const d = ELITES[id];
+      const r = c.eliteBook[id];
+      grid.append(r
+        ? el("div", { class: "beast" }, el("b", { text: `「${d.name}」`, style: `color:#${d.color.toString(16).padStart(6, "0")};text-shadow:0 1px 1px #0006` }),
+            el("p", { class: "meta", text: d.how }), el("p", { text: `出现 ${r.seen} · 倒下 ${r.killed}${r.first ? `　初遇：${r.first}` : ""}` }),
+            el("p", { class: "dissect", text: d.counter }))
+        : el("div", { class: "beast unknown" }, el("b", { text: "？？？" }), el("p", { class: "meta", text: "尚未遭遇" })));
+    }
+    wrap.append(grid);
+    const found = SYNERGIES.filter((x) => c.combos[x.id]);
+    wrap.append(el("h3", { style: "font-size:18px;margin-top:16px", text: `词条组合 ${found.length} / ${SYNERGIES.length}` }),
+      el("p", { class: "note", text: "两条词条同时长在一份模板上、并且在实战里真的触发过，才算发现。" }));
+    const g2 = el("div", { class: "beast-grid" });
+    for (const x of SYNERGIES) {
+      const r = c.combos[x.id];
+      g2.append(r
+        ? el("div", { class: "beast" }, el("b", { text: `「${x.name}」${x.kind === "bad" ? "（坏组合）" : ""}` }),
+            el("p", { class: "meta", text: `${AFFIX_BY_ID[x.pair[0]]?.name ?? x.pair[0]} + ${AFFIX_BY_ID[x.pair[1]]?.name ?? x.pair[1]}` }),
+            el("p", { text: x.blurb }), el("p", { class: "meta", text: `实战触发 ${r.fired} 次　初见：${r.first}` }))
+        : el("div", { class: "beast unknown" }, el("b", { text: "？？？" }), el("p", { class: "meta", text: "还没在实战里触发过" })));
+    }
+    wrap.append(g2);
+    return wrap;
   }
 
   private enemyIcon(k: EnemyKind): string {
@@ -1832,6 +1878,23 @@ export class GameApp {
       room("r-field", "验证场", "lab", level(c, "field"), flags),
       room("r-beast", `图鉴 ${beasts}/9`, "bestiary", Math.min(3, Math.ceil(beasts / 3)), null),
     );
+  }
+
+  /** Record combos that actually fired; the first time is a discovery. */
+  private comboDebrief(sim: BattleSim, stage: StageDef): string[] {
+    const out: string[] = [];
+    for (const [id, n] of Object.entries(sim.stats.syn)) {
+      if (n <= 0) continue;
+      const def = SYNERGIES.find((x) => x.id === id);
+      if (!def) continue;
+      const rec = this.campaign.combos[id];
+      if (rec) rec.fired += n;
+      else {
+        this.campaign.combos[id] = { first: stage.name, fired: n };
+        out.push(`发现组合「${def.name}」（${AFFIX_BY_ID[def.pair[0]]?.name ?? def.pair[0]} + ${AFFIX_BY_ID[def.pair[1]]?.name ?? def.pair[1]}）：这场生效 ${n} 次。去「图鉴」看记录`);
+      }
+    }
+    return out;
   }
 
   private tideFor(stage: StageDef): number {

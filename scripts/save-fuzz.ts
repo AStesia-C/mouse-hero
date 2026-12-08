@@ -27,6 +27,8 @@ const cases: [string, unknown][] = [
   ["v6 bad vets", { v: 6, c: { veterans: [{ id: "v1", title: "蚁潮·9杀", role: "sword", kills: "x", log: ["a", 3] }, 5, { id: 2 }], fallen: "nope" } }],
   ["v6 to v7", { v: 6, c: { cleared: ["ant-pass", "west-road"], veterans: [] } }],
   ["v7 bad tides", { v: 7, c: { cleared: ["ant-pass"], tides: { "ant-pass": 9, "x": "y" }, eliteBook: { thick: { seen: 3, killed: "a" }, bogus: {} } } }],
+  ["v7 to v8", { v: 7, c: { cleared: ["ant-pass"], tides: { "ant-pass": 2 } } }],
+  ["v8 bad combos", { v: 8, c: { combos: { "slip-run": { first: "蚁丘狭道", fired: 4 }, nope: { fired: 1 }, "iron-pincer": 3 } } }],
   ["v5 bad branch", { v: 5, c: { lab: { furnace: 2 }, branch: { furnace: "zzz" }, runs: { "ant-pass": "x" } } }],
 ];
 let bad = 0;
@@ -37,7 +39,7 @@ for (const [name, val] of cases) {
     const c = r.campaign;
     const nums = [c.cheese, c.biomass, c.serial, ...Object.values(c.lab)];
     if (nums.some((n) => !Number.isFinite(n))) { bad++; note += " NaN!"; }
-    note += ` from v${r.from} repaired ${r.repaired} cheese ${c.cheese} lib ${c.library.length} lab ${c.lab.furnace} branch ${JSON.stringify(c.branch)} runs ${JSON.stringify(c.runs)} vets ${c.veterans.map((v) => v.title + "/" + v.kills + "/" + v.log.length).join(",")} fallen ${c.fallen.length} tides ${JSON.stringify(c.tides)} book ${JSON.stringify(c.eliteBook)}`;
+    note += ` from v${r.from} repaired ${r.repaired} cheese ${c.cheese} lib ${c.library.length} lab ${c.lab.furnace} branch ${JSON.stringify(c.branch)} runs ${JSON.stringify(c.runs)} vets ${c.veterans.map((v) => v.title + "/" + v.kills + "/" + v.log.length).join(",")} fallen ${c.fallen.length} tides ${JSON.stringify(c.tides)} book ${JSON.stringify(c.eliteBook)} combos ${JSON.stringify(c.combos)}`;
   }
   console.log(name.padEnd(22), note);
 }

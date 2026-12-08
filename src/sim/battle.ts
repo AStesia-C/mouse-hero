@@ -2316,6 +2316,10 @@ export class BattleSim {
     this.stats.biomassLoot = Math.floor(this.stats.miceAlive * k);
   }
 
+  private bumpSyn(id: string): void {
+    this.stats.syn[id] = (this.stats.syn[id] ?? 0) + 1;
+  }
+
   private bumpAff(id: string, n = 1): void {
     this.stats.aff[id] = (this.stats.aff[id] ?? 0) + n;
   }
@@ -2328,6 +2332,7 @@ export class BattleSim {
     if (af & AB.ironJaw && front && !e.structure) {
       const floor = m.syn & SB.ironPincer && e.traits.large > 0.5 ? 0.6 : 0.4;
       if (mul < floor) {
+        if (floor > 0.4) this.bumpSyn("iron-pincer");
         dmg *= floor / Math.max(0.02, mul);
         this.bumpAff("iron-jaw");
       }
@@ -2358,12 +2363,14 @@ export class BattleSim {
     if (af & AB.slick && (cause === "bite" || cause === "sweep" || cause === "swarm")) {
       if (this.rng.next() < (m.syn & SB.slipRun ? 0.33 : 0.22)) {
         this.bumpAff("slick");
+        if (m.syn & SB.slipRun) this.bumpSyn("slip-run");
         this.alert("slick", "滑开了", 1.2, m.x, m.y, "dodge");
         return 0;
       }
     }
     if (af & AB.toxinSkin && cause === "poison") {
       const k = m.syn & SB.cleanLung ? 0.3 : 0.45;
+      if (m.syn & SB.cleanLung) this.bumpSyn("clean-lung");
       this.bumpAff("toxin-skin", dmg * (1 - k));
       dmg *= k;
     }
@@ -2398,12 +2405,12 @@ export class BattleSim {
       src.marked = Math.min(1.4, src.marked + 0.3);
       this.stats.lastMarks++;
       this.bumpAff("last-mark");
-      if (m.syn & SB.seamRelay && src.traits.armor > 0.5) src.crack += src.maxHp * 0.02;
+      if (m.syn & SB.seamRelay && src.traits.armor > 0.5) { src.crack += src.maxHp * 0.02; this.bumpSyn("seam-relay"); }
     }
     if (m.af & AB.blastSac) {
       this.bumpAff("blast-sac");
       this.alert("sac" + (this.stats.aff["blast-sac"] ?? 0) % 6, "鼓胀囊炸开了", 0.25, m.x, m.y, "pop");
-      if (m.syn & SB.screamBomb) this.shout(m, 40, 160);
+      if (m.syn & SB.screamBomb) { this.shout(m, 40, 160); this.bumpSyn("scream-bomb"); }
       else {
         const n = Math.min(8, this.mouseHash.query(m.x, m.y, 22, m.id, this.nb));
         for (let i = 0; i < n; i++) {
@@ -2430,7 +2437,7 @@ export class BattleSim {
       const m = this.mice[this.nbBig[i]!]!;
       if (!m.alive || !(m.af & AB.glutton) || m.pauseT > 0) continue;
       m.pauseT = m.syn & SB.dinnerThought ? 3 : 1.5;
-      if (m.syn & SB.dinnerThought) this.stats.pauses++;
+      if (m.syn & SB.dinnerThought) { this.stats.pauses++; this.bumpSyn("dinner-thought"); }
       any++;
     }
     if (any) {
@@ -2462,6 +2469,7 @@ function emptyStats(): BattleStats {
     reserveAt: -1,
     reserveWhy: "",
     elites: {},
+    syn: {},
     rockfalls: 0,
     rockHits: 0,
     venomClouds: 0,

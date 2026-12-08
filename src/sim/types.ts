@@ -195,6 +195,8 @@ export interface BattleStats {
   reserveWhy: string;
   /** Elite affix → [spawned, removed]; rockfall count / mice hit; venom clouds; ants split out; hp regenerated. */
   elites: Record<string, [number, number]>;
+  /** Synergy id → times its combined effect actually fired. */
+  syn: Record<string, number>;
   rockfalls: number;
   rockHits: number;
   venomClouds: number;

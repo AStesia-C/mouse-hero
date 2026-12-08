@@ -1,3 +1,4 @@
+import { SYNERGIES } from "../sim/affixes";
 import { ELITE_IDS, MAX_TIDE } from "../sim/tide";
 import { MAX_FALLEN, MAX_VETERANS, type Veteran } from "../sim/veterans";
 import type { ReportCard } from "../sim/report";
@@ -51,10 +52,12 @@ export interface Campaign {
   tides: Record<string, number>;
   /** Elite affixes met: how many showed up, how many went down, where first seen (v7). */
   eliteBook: Record<string, { seen: number; killed: number; first: string }>;
+  /** Affix combos seen firing in a real battle (v8): where first, and total times fired. */
+  combos: Record<string, { first: string; fired: number }>;
 }
 
 export const SAVE_KEY = "mouse-hero-save";
-export const SAVE_VERSION = 7;
+export const SAVE_VERSION = 8;
 
 export function newCampaign(): Campaign {
   return {
@@ -83,6 +86,7 @@ export function newCampaign(): Campaign {
     fallen: [],
     tides: {},
     eliteBook: {},
+    combos: {},
     bestiary: {},
     sorties: 0,
   };
@@ -279,6 +283,8 @@ const STEPS: Record<number, (c: Raw) => Raw> = {
     if (Array.isArray(c.cleared)) for (const id of c.cleared) if (typeof id === "string") tides[id] = 1;
     return { ...c, tides, eliteBook: {} };
   },
+  // v7 -> v8: combo discoveries; nobody has seen one counted yet.
+  7: (c) => ({ ...c, combos: isObj(c.combos) ? c.combos : {} }),
 };
 
 function migrateSteps(src: Raw, from: number): Raw {
@@ -448,6 +454,7 @@ function sanitize(src: Raw, k: { n: number }): Campaign {
     runs: {},
     tides: {},
     eliteBook: {},
+    combos: {},
     veterans: fixVets(src.veterans, true, k),
     fallen: fixVets(src.fallen, false, k),
     archive: [],
@@ -474,6 +481,11 @@ function sanitize(src: Raw, k: { n: number }): Campaign {
   for (const [id, r] of Object.entries(bookIn)) {
     if (!(ELITE_IDS as string[]).includes(id) || !isObj(r)) { k.n++; continue; }
     c.eliteBook[id] = { seen: Math.round(num(r.seen, 0, 0, 1e7, k)), killed: Math.round(num(r.killed, 0, 0, 1e7, k)), first: typeof r.first === "string" ? r.first : "" };
+  }
+  const combIn = isObj(src.combos) ? src.combos : {};
+  for (const [id, r] of Object.entries(combIn)) {
+    if (!SYNERGIES.some((x) => x.id === id) || !isObj(r)) { k.n++; continue; }
+    c.combos[id] = { first: typeof r.first === "string" ? r.first : "", fired: Math.round(num(r.fired, 0, 0, 1e9, k)) };
   }
   if (c.flags.rematchDone && !c.cleared.includes("iron-hill-rematch")) c.cleared.push("iron-hill-rematch");
   for (const id of c.cleared) if (!c.tides[id]) c.tides[id] = 1;

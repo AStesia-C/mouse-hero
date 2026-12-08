@@ -219,6 +219,7 @@ export class BattleScene extends Phaser.Scene {
   private lastTapAt = 0;
   private frameT = 0;
   private frameGoal: { x: number; y: number; z: number } | null = null;
+  private boundsZoom = 0;
   /** Until this time the boss intro owns the camera. */
   private introUntil = 0;
 
@@ -292,8 +293,13 @@ export class BattleScene extends Phaser.Scene {
     }
     const g = this.frameGoal;
     const k = 1 - Math.exp(-dt * 1.6);
-    cam.setZoom(cam.zoom + (g.z - cam.zoom) * k);
-    this.applyBounds(sim);
+    const nz = cam.zoom + (g.z - cam.zoom) * k;
+    if (Math.abs(nz - cam.zoom) > 1e-4) cam.setZoom(nz);
+    // Resizing the ground tile sprite every frame is not free: only when the zoom really moved.
+    if (Math.abs(cam.zoom - this.boundsZoom) > 0.004) {
+      this.boundsZoom = cam.zoom;
+      this.applyBounds(sim);
+    }
     const cx = cam.midPoint.x + (g.x - cam.midPoint.x) * k;
     const cy = cam.midPoint.y + (g.y - cam.midPoint.y) * k;
     cam.centerOn(cx, cy);
@@ -1118,6 +1124,7 @@ export class BattleScene extends Phaser.Scene {
    */
   private applyBounds(sim: BattleSim): void {
     const cam = this.cameras.main;
+    this.boundsZoom = cam.zoom;
     const visW = cam.width / cam.zoom;
     const visH = cam.height / cam.zoom;
     const bw = Math.max(sim.width + 160, visW);
