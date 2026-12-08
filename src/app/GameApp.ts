@@ -379,6 +379,7 @@ export class GameApp {
       this.scene!.play(sim, "battle", {
         onEvent: (ev) => this.onBattleEvent(ev),
         onEnd: () => this.showDebrief(sim, stage, deploy),
+        onOutcome: () => this.showFinale(sim, stage),
         onWorldClick: (x, y) => {
           if (!this.awaitingNet) return;
           sim.issue({ kind: "netFocus", x, y });
@@ -390,6 +391,46 @@ export class GameApp {
       });
       void cinema;
     });
+  }
+
+  /**
+   * The outcome banner: one big word for what happened and one line of real numbers.
+   * Tapping anywhere (or Space / Enter) skips straight to the debrief.
+   */
+  private showFinale(sim: BattleSim, stage: StageDef): void {
+    window.clearInterval(this.hudTimer);
+    this.patchHud(sim, stage);
+    const hud = this.ui.querySelector(".hud");
+    if (!hud) return;
+    hud.classList.add("ended");
+    const st = sim.stats;
+    const o = sim.outcome;
+    let big = "";
+    let line = "";
+    if (o === "victory") {
+      big = "胜利";
+      line = `存活 ${fmt(st.miceAlive)} / ${fmt(st.miceStart)} · 用时 ${st.time.toFixed(0)} 秒`;
+      if (st.bossKilled) line = `母后倒下 · ${line}`;
+    } else if (o === "timeout") {
+      big = "时间到";
+      const left = sim.enemies.filter((e) => e.alive);
+      const biggest = left.reduce<(typeof left)[number] | null>((b, e) => (!b || e.maxHp > b.maxHp ? e : b), null);
+      line = `敌方还剩 ${fmt(left.length)}`;
+      if (biggest && biggest.maxHp >= 500) line += ` · ${ENEMY_LABEL[biggest.kind]}还有 ${Math.max(1, Math.round((biggest.hp / biggest.maxHp) * 100))}% 血`;
+    } else if (o === "retreated") {
+      big = "收兵";
+      line = `带回 ${fmt(st.miceAlive)} 只 · 样本 ${fmt(st.samplesCombat + st.samplesFailure)} · 活体 ${fmt(st.captured)}`;
+    } else {
+      big = "全灭";
+      line = `撑了 ${st.time.toFixed(0)} 秒 · 击杀 ${fmt(st.enemiesKilled)}`;
+    }
+    const banner = el("div", { class: `finale ${o}`, role: "status", "aria-live": "assertive" },
+      el("div", { class: "finale-big", text: big }),
+      el("div", { class: "finale-line", text: line }),
+      el("div", { class: "finale-skip", text: "点任意处看战报" }),
+    );
+    banner.addEventListener("click", () => this.scene?.finishFinale());
+    hud.append(banner);
   }
 
   private renderHud(sim: BattleSim, stage: StageDef): void {
@@ -411,6 +452,16 @@ export class GameApp {
         el("div", { class: "sub", "data-hud": "enemies", text: `敌方剩余 ${fmt(sim.stats.enemiesAlive)}` }),
       );
       hud.append(el("div", { class: "hud-top" }, left, mid, right));
+      const boss = sim.enemies.find((e) => e.boss);
+      if (boss) {
+        hud.append(el("div", { class: "boss-bar", "data-hud": "boss" },
+          el("div", { class: "boss-name" },
+            el("b", { text: ENEMY_LABEL[boss.kind] }),
+            el("span", { "data-hud": "boss-phase", text: this.bossPhase(boss) }),
+          ),
+          el("div", { class: "boss-track" }, el("i", { "data-hud": "boss-fill", style: `width:${Math.round((boss.hp / boss.maxHp) * 100)}%` })),
+        ));
+      }
 
       const teaching = this.hintsOn() && stillInFirstLoop(this.campaign);
       if (teaching) hud.append(stepsEl(this.campaign, "battle", "guide-steps hud-steps"));
@@ -489,8 +540,34 @@ export class GameApp {
     if (dbg) dbg.textContent = this.debugText(sim);
     const coach = root.querySelector(".coach");
     if (coach && this.coach) coach.textContent = this.coach;
+    const bossEl = root.querySelector<HTMLElement>("[data-hud=boss]");
+    const boss = bossEl ? sim.enemies.find((e) => e.boss) : undefined;
+    if (bossEl && boss) {
+      const f = Math.max(0, boss.hp / boss.maxHp);
+      const fill = bossEl.querySelector<HTMLElement>("[data-hud=boss-fill]");
+      const prev = Number(bossEl.dataset.f ?? "1");
+      if (fill) fill.style.width = `${(f * 100).toFixed(1)}%`;
+      if (prev - f > 0.002) {
+        bossEl.classList.remove("hit");
+        void bossEl.offsetWidth;
+        bossEl.classList.add("hit");
+      }
+      bossEl.dataset.f = String(f);
+      bossEl.classList.toggle("cracked", boss.cracked && boss.alive);
+      bossEl.classList.toggle("wounded", f < 0.5 && boss.alive);
+      bossEl.classList.toggle("down", !boss.alive);
+      set("boss-phase", this.bossPhase(boss));
+    }
     void stage;
     return true;
+  }
+
+  /** What the boss is doing right now, straight from sim state. */
+  private bossPhase(b: { alive: boolean; captured: boolean; cracked: boolean; sealT: number; hp: number; maxHp: number }): string {
+    if (!b.alive) return b.captured ? "被网住拖走" : "倒下";
+    if (b.cracked) return `后背裂开 · ${Math.max(0, b.sealT).toFixed(0)} 秒后封上`;
+    if (b.hp < b.maxHp * 0.5) return "负伤 · 召唤和踩踏更频繁";
+    return "护壳完整";
   }
 
   private cmdBtn(hot: string, title: string, desc: string, kind: CommandKind, sim: BattleSim, stage: StageDef): HTMLButtonElement {
@@ -673,7 +750,7 @@ export class GameApp {
           }
         })),
       );
-      return el("div", { class: "shade" }, modal);
+      return el("div", { class: "shade after-battle" }, modal);
     });
     void deploy;
   }
@@ -1832,6 +1909,10 @@ export class GameApp {
       return;
     }
     if (this.screen !== "battle" || !this.lastSim || !this.lastStage) return;
+    if (this.lastSim.outcome !== "running") {
+      if (e.key === " " || e.key === "Enter" || e.key === "Escape") this.scene?.finishFinale();
+      return;
+    }
     if (e.key === "1") this.useCommand("scatter", this.lastSim, this.lastStage);
     if (e.key === "2") this.useCommand("netFocus", this.lastSim, this.lastStage);
     if (e.key === "3") this.useCommand("retreat", this.lastSim, this.lastStage);

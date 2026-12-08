@@ -120,6 +120,9 @@ export interface SimEnemy {
   fuse: number;
   structure: boolean;
   boss: boolean;
+  /** Position of the last mouse that landed a bite (view feedback only, never read by the sim). */
+  hitX: number;
+  hitY: number;
   summonCd: number;
   stompCd: number;
   sealT: number;
@@ -499,6 +502,8 @@ export class BattleSim {
           fuse: -1,
           structure: !!def.structure,
           boss: !!def.boss,
+          hitX: x,
+          hitY: y,
           summonCd: 14,
           stompCd: 9,
           sealT: 0,
@@ -1055,6 +1060,8 @@ export class BattleSim {
       if (e.hitLoad > slots) dmg *= slots / e.hitLoad;
     }
     e.hp -= dmg;
+    e.hitX = m.x;
+    e.hitY = m.y;
     if (e.kind === "bomber" && e.hp < e.maxHp * 0.45) {
       this.lightFuse(e);
       return;

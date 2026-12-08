@@ -4,7 +4,7 @@ import { ASSETS, ENEMY_TEXTURE, MOUSE_DEAD_TEXTURE, MOUSE_TEXTURE } from "../ass
 import type { BattleSim, SimEnemy } from "../sim/battle";
 import { drawTerrainCanvas, PALETTE_TINT, TERRAIN_RES } from "./terrainArt";
 import { Rng } from "../sim/rng";
-import type { BattleEvent, CommandKind } from "../sim/types";
+import type { BattleEvent, BattleOutcome, CommandKind } from "../sim/types";
 import { AFFIX_BIT as AB } from "../sim/affixes";
 import { sfx, type Sfx } from "../audio/sfx";
 
@@ -13,6 +13,23 @@ export interface BattleViewHooks {
   onEnd?: () => void;
   onReady?: () => void;
   onWorldClick?: (x: number, y: number) => void;
+  /** Fired the moment the outcome is decided, before the finale plays. */
+  onOutcome?: (outcome: BattleOutcome) => void;
+}
+
+/** Hit-stop length (ms) per heavy event; ordinary bites never stop the clock. */
+const HITSTOP = { shellCrack: 60, blast: 80, stomp: 100, structure: 120, bossDown: 160 } as const;
+/** Screen shake tiers: [duration ms, intensity]. */
+const SHAKE = { light: [130, 0.003], mid: [240, 0.0065], heavy: [340, 0.011] } as const;
+/** Finale length before the debrief (ms); the player may tap to skip. */
+const FINALE_MS = 2600;
+
+interface Spark {
+  im: Phaser.GameObjects.Image;
+  vx: number;
+  vy: number;
+  life: number;
+  max: number;
 }
 
 export type ViewMode = "title" | "battle" | "preview" | "idle";
@@ -71,6 +88,14 @@ interface EnemyGO {
   hitT: number;
   phase: number;
   gone: boolean;
+  /** Last white-flash time (ms) — sustained biting blinks instead of staying white. */
+  flashAt: number;
+  /** Health-bar jolt left (s) for large enemies. */
+  barShake: number;
+  /** Which 10% health bucket the bar last showed (for falling chips). */
+  bucket: number;
+  /** Always-on-top rim so a swarmed boss stays readable. */
+  rim: Phaser.GameObjects.Image | null;
 }
 
 export class BattleScene extends Phaser.Scene {
@@ -104,6 +129,14 @@ export class BattleScene extends Phaser.Scene {
   private terrainImg: Phaser.GameObjects.Image | null = null;
   private fx: Phaser.GameObjects.Graphics | null = null;
   private camDragging = false;
+  private stopUntil = 0;
+  private lastStopAt = 0;
+  private sparks: Spark[] = [];
+  private sparkBudget = 0;
+  private slowmoMs = 0;
+  private finaleAt = 0;
+  private finaleDone = false;
+  private lastDeath: { x: number; y: number } | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
@@ -169,17 +202,45 @@ export class BattleScene extends Phaser.Scene {
     this.hooks = hooks;
     this.paused = false;
     this.ended = false;
+    this.finaleDone = false;
+    this.slowmoMs = 0;
+    this.stopUntil = 0;
+    this.lastDeath = null;
     this.acc = 0;
     this.awaitingNet = false;
     this.rebuildDecor(sim);
     this.spawnUnits(sim);
     this.userFramed = false;
+    this.cameras.main.panEffect.reset();
+    this.cameras.main.zoomEffect.reset();
     this.fitBattlefield(sim);
     // Scale may settle one frame later (especially on first load / resize).
     this.time.delayedCall(0, () => {
       if (this.sim === sim && !this.userFramed) this.fitBattlefield(sim);
     });
+    if (mode === "battle" && sim.stage.mode === "boss") this.time.delayedCall(30, () => this.bossIntro(sim));
     this.exposeHook();
+  }
+
+  /** Open on the boss, three ground thumps, then pull back to the whole field. */
+  private bossIntro(sim: BattleSim): void {
+    const boss = sim.enemies.find((e) => e.boss && e.alive);
+    if (!boss || this.sim !== sim || this.userFramed) return;
+    sfx.play("stomp", { gap: 0.2 });
+    if (this.reducedFx) return;
+    const cam = this.cameras.main;
+    const fitZ = cam.zoom;
+    cam.setZoom(Math.min(1.1, fitZ * 2.2));
+    this.applyBounds(sim);
+    cam.centerOn(boss.x, boss.y);
+    for (let i = 0; i < 3; i++) this.time.delayedCall(180 + i * 300, () => { if (this.sim === sim) this.cameras.main.shake(140, 0.006); });
+    this.time.delayedCall(1250, () => {
+      if (this.sim !== sim || this.userFramed) return;
+      cam.pan(sim.width * 0.5, sim.height * 0.5, 900, "Sine.easeInOut");
+      cam.zoomTo(fitZ, 900, "Sine.easeInOut", false, (_c: Phaser.Cameras.Scene2D.Camera, p: number) => {
+        if (p >= 1 && this.sim === sim && !this.userFramed) this.fitBattlefield(sim);
+      });
+    });
   }
 
   stopBattle(): void {
@@ -207,8 +268,16 @@ export class BattleScene extends Phaser.Scene {
     if (this.mode === "idle") return;
     const sim = this.sim;
     if (!sim) return;
+    this.sparkBudget = this.reducedFx ? 4 : 18;
     if (!this.paused && !this.hiddenPause && sim.outcome === "running") {
-      this.acc += (Math.min(delta, 200) / 1000) * (this.mode === "battle" ? this.timeScale : 1);
+      let k = this.mode === "battle" ? this.timeScale : 1;
+      if (this.time.now < this.stopUntil) k *= 0.03;
+      else if (this.mode === "battle" && this.nearVictory(sim) && this.slowmoMs < 1600) {
+        // The last blow plays at a third of the speed (capped so a stubborn enemy can't drag it out).
+        k *= 0.35;
+        this.slowmoMs += delta;
+      }
+      this.acc += (Math.min(delta, 200) / 1000) * k;
       const limit = (this.mode === "preview" ? 8 : 10) * (this.mode === "battle" ? this.timeScale : 1);
       let steps = 0;
       while (this.acc >= this.stepDt && steps < limit) {
@@ -230,14 +299,118 @@ export class BattleScene extends Phaser.Scene {
     } else this.lastHits = sim.stats.frontHits + sim.stats.rearHits;
     this.syncUnits(delta);
     this.drawHazards();
+    this.tickSparks(delta);
     if (!this.ended && sim.outcome !== "running") {
       this.ended = true;
-      if (this.mode === "battle") sfx.play(sim.outcome === "victory" ? "victory" : "defeat", { gap: 1 });
-      const id = this.playId;
-      this.time.delayedCall(700, () => {
-        if (id !== this.playId) return;
-        this.hooks.onEnd?.();
+      if (this.mode === "battle") {
+        sfx.play(sim.outcome === "victory" ? "victory" : "defeat", { gap: 1 });
+        this.startFinale(sim);
+      } else {
+        const id = this.playId;
+        this.time.delayedCall(700, () => {
+          if (id === this.playId) this.hooks.onEnd?.();
+        });
+      }
+    }
+  }
+
+  /** Victory is one blow away: a single enemy left nearly dead, or the boss nearly down. */
+  private nearVictory(sim: BattleSim): boolean {
+    if (sim.stats.enemiesAlive > 2) return false;
+    let low = false;
+    for (const e of sim.enemies) {
+      if (!e.alive) continue;
+      if (sim.stage.mode === "boss" && !e.boss) continue;
+      if (e.hp / e.maxHp > (e.boss ? 0.05 : 0.14)) return false;
+      low = true;
+    }
+    return low && (sim.stage.mode === "boss" || sim.stats.enemiesAlive <= 1);
+  }
+
+  /** Big moment when the outcome lands: camera moves to where it was decided, then the debrief. */
+  private startFinale(sim: BattleSim): void {
+    this.finaleAt = this.time.now;
+    this.finaleDone = false;
+    this.hooks.onOutcome?.(sim.outcome);
+    const cam = this.cameras.main;
+    let focus: { x: number; y: number } | null = null;
+    if (sim.outcome === "victory") focus = this.lastDeath;
+    else if (sim.outcome === "timeout" || sim.outcome === "defeat") focus = centroid(sim.enemies.filter((e) => e.alive));
+    else focus = centroid(sim.mice.filter((m) => m.alive));
+    if (focus && !this.reducedFx && !this.userFramed) {
+      const z = Phaser.Math.Clamp(cam.zoom * 1.45, cam.zoom, 1.25);
+      cam.pan(focus.x, focus.y, 900, "Sine.easeInOut");
+      cam.zoomTo(z, 900, "Sine.easeInOut");
+    }
+    if (sim.outcome === "victory" && !this.reducedFx) this.shakeTier("mid");
+    const id = this.playId;
+    this.time.delayedCall(this.reducedFx ? 1200 : FINALE_MS, () => {
+      if (id === this.playId) this.finishFinale();
+    });
+  }
+
+  /** Tap / key skip, or the timer ran out. Fires onEnd exactly once. */
+  finishFinale(): void {
+    if (this.finaleDone || !this.ended || this.mode !== "battle") return;
+    this.finaleDone = true;
+    this.hooks.onEnd?.();
+  }
+
+  private hitStop(ms: number, minGap = 0): void {
+    if (this.reducedFx || this.mode !== "battle") return;
+    const now = this.time.now;
+    if (now - this.lastStopAt < minGap) return;
+    this.lastStopAt = now;
+    this.stopUntil = Math.max(this.stopUntil, now + ms);
+  }
+
+  private shakeTier(tier: keyof typeof SHAKE): void {
+    if (this.reducedFx) return;
+    const [ms, k] = SHAKE[tier];
+    this.cameras.main.shake(ms, k);
+    if (tier === "heavy" && !this.userFramed) {
+      // A short zoom punch sells the weight; it returns to the same framing.
+      const cam = this.cameras.main;
+      const z = cam.zoom;
+      cam.zoomTo(z * 1.025, 70, "Quad.easeOut", true, (_c: Phaser.Cameras.Scene2D.Camera, p: number) => {
+        if (p >= 1) cam.zoomTo(z, 160, "Quad.easeIn", true);
       });
+    }
+  }
+
+  /** Pooled spark: no tweens, no allocation once warm. */
+  private spark(x: number, y: number, dirX: number, dirY: number, tint: number, speed = 90): void {
+    if (this.sparkBudget <= 0) return;
+    this.sparkBudget--;
+    let sp = this.sparks.find((p) => p.life <= 0);
+    if (!sp) {
+      if (this.sparks.length >= 96) return;
+      sp = { im: this.add.image(0, 0, ASSETS.spark).setDepth(9).setBlendMode(Phaser.BlendModes.ADD), vx: 0, vy: 0, life: 0, max: 1 };
+      this.sparks.push(sp);
+    }
+    const a = Math.atan2(dirY, dirX) + (Math.random() - 0.5) * 1.3;
+    const v = speed * (0.6 + Math.random() * 0.8);
+    sp.vx = Math.cos(a) * v;
+    sp.vy = Math.sin(a) * v;
+    sp.max = sp.life = 0.16 + Math.random() * 0.12;
+    sp.im.setPosition(x, y).setTint(tint).setVisible(true).setAlpha(1).setScale(0.55);
+  }
+
+  private tickSparks(delta: number): void {
+    const dt = Math.min(0.05, delta / 1000);
+    for (const p of this.sparks) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.im.setVisible(false);
+        continue;
+      }
+      p.im.x += p.vx * dt;
+      p.im.y += p.vy * dt;
+      p.vx *= 0.9;
+      p.vy *= 0.9;
+      const t = p.life / p.max;
+      p.im.setAlpha(t).setScale(0.2 + 0.4 * t);
     }
   }
 
@@ -274,7 +447,12 @@ export class BattleScene extends Phaser.Scene {
       this.tweens.add({ targets: sprite, scale: sc, duration: 380, ease: "Back.Out" });
       this.burst(e.x, e.y, ASSETS.puff, 8, 0xb0a890);
     }
-    this.enemyGO.push({ shadow, sprite, glow, rareFx, lastX: e.x, lastY: e.y, baseScale: sc, lastHp: e.hp, hitT: 0, phase: Math.random() * 6, gone: false });
+    let rim: Phaser.GameObjects.Image | null = null;
+    if (e.boss) {
+      // A gold halo between the swarm (depth 5.x) and the boss sprite: the boss outline always reads against a ring of mice.
+      rim = this.add.image(e.x, e.y, tex).setDepth(5.45).setScale(sc * 1.08).setTintFill(0xffd27a).setAlpha(0.4);
+    }
+    this.enemyGO.push({ shadow, sprite, glow, rareFx, lastX: e.x, lastY: e.y, baseScale: sc, lastHp: e.hp, hitT: 0, phase: Math.random() * 6, gone: false, flashAt: 0, barShake: 0, bucket: 10, rim });
   }
 
   private syncUnits(delta: number): void {
@@ -332,6 +510,12 @@ export class BattleScene extends Phaser.Scene {
         sx = sy = MOUSE_SCALE;
         oy = 0;
       }
+      if (this.ended && sim.outcome === "victory" && !this.reducedFx) {
+        // Victory: the survivors bounce, staggered so it ripples through the swarm.
+        const t = (now0 - this.finaleAt) / 1000;
+        oy -= Math.max(0, Math.sin(t * 9 - (i % 9) * 0.7)) * 7 * Math.max(0, 1 - t / 2.4);
+      }
+      if (m.flash > 0.11 && !go.dead && this.mode === "battle") this.spark(m.x, m.y - 4, 0, -1, 0xff6a50, 50);
       go.sprite.setPosition(m.x + ox, m.y + oy);
       go.shadow.setPosition(m.x, m.y + 7).setScale(0.45 * (1 - bob * 0.05));
       applySideFacing(go.sprite, m.facing, wobble);
@@ -355,8 +539,19 @@ export class BattleScene extends Phaser.Scene {
       }
       if (!e.alive) {
         go.glow.setVisible(false);
+        go.rim?.setVisible(false);
         if (!go.gone) {
           go.gone = true;
+          this.lastDeath = { x: e.x, y: e.y };
+          if (e.boss && !e.captured) {
+            this.hitStop(HITSTOP.bossDown);
+            this.shakeTier("heavy");
+            this.ring(e.x, e.y, 30, 220, 0xffd27a, 700, 6);
+            this.burst(e.x, e.y, ASSETS.spark, 24, 0xffd27a);
+          } else if (e.traits.large > 0.5 && !e.captured) {
+            this.shakeTier("mid");
+            this.burst(e.x, e.y, ASSETS.spark, 12, 0xffb070);
+          }
           go.shadow.setAlpha(0.1);
           if (e.captured) {
             // Dragged off west by the net team, wriggling.
@@ -373,15 +568,50 @@ export class BattleScene extends Phaser.Scene {
         }
         continue;
       }
-      if (e.hp < go.lastHp - 0.5) go.hitT = 0.09;
+      let kx = 0;
+      let ky = 0;
+      if (e.hp < go.lastHp - 0.5) {
+        go.hitT = 0.09;
+        const big = e.boss || e.structure || e.traits.large > 0.5;
+        if (big) go.barShake = 0.18;
+        // Blink white at most ~7×/s so sustained biting reads as rhythm, not a solid white blob.
+        if (now - go.flashAt > 140) {
+          go.flashAt = now;
+          const dx = e.x - e.hitX;
+          const dy = e.y - e.hitY;
+          const d = Math.hypot(dx, dy) || 1;
+          if (this.mode === "battle") {
+            const sx0 = e.x - (dx / d) * e.radius * 0.8;
+            const sy0 = e.y - (dy / d) * e.radius * 0.8;
+            this.spark(sx0, sy0, -dx / d, -dy / d, e.cracked ? 0xffa050 : 0xfff0c8);
+            if (big) this.spark(sx0, sy0, -dx / d, -dy / d, 0xffd27a, 120);
+          }
+        }
+        const b = Math.floor((e.hp / e.maxHp) * 10);
+        if (big && b < go.bucket && this.mode === "battle") {
+          go.bucket = b;
+          this.dropChip(e, b);
+        }
+      }
       go.lastHp = e.hp;
       go.hitT = Math.max(0, go.hitT - dt);
+      go.barShake = Math.max(0, go.barShake - dt);
+      const flashing = now - go.flashAt < 55 && !e.structure;
+      if (flashing) {
+        // Nudge away from the biter for the length of the flash.
+        const dx = e.x - e.hitX;
+        const dy = e.y - e.hitY;
+        const d = Math.hypot(dx, dy) || 1;
+        const push = e.boss || e.traits.large > 0.5 ? 1.2 : 2.4;
+        kx = (dx / d) * push;
+        ky = (dy / d) * push;
+      }
       const es = Math.hypot(e.vx, e.vy);
       go.phase += dt * (4 + es * 0.12);
       const gait = e.structure ? 0 : Math.sin(go.phase) * Math.min(1, es / 40);
       const stunWob = e.stun > 0 ? Math.sin(this.time.now / 50) * 0.18 : 0;
       const hop = e.kind === "frog" ? Math.max(0, Math.sin(go.phase * 0.7)) * Math.min(1, es / 30) * 8 : 0;
-      go.sprite.setPosition(e.x, e.y - hop - Math.abs(gait) * (e.kind === "ant" ? 1 : 1.6));
+      go.sprite.setPosition(e.x + kx, e.y + ky - hop - Math.abs(gait) * (e.kind === "ant" ? 1 : 1.6));
       go.shadow.setPosition(e.x, e.y + (e.kind === "tower" ? 4 : 14));
       if (e.structure) {
         go.sprite.setFlipX(false);
@@ -397,10 +627,18 @@ export class BattleScene extends Phaser.Scene {
         const punch = go.hitT > 0 ? 1.05 : 1;
         go.sprite.setScale(go.baseScale * breathe * punch * (1 + gait * 0.03), go.baseScale * breathe * punch * (1 - Math.abs(gait) * 0.03));
       }
-      if (go.hitT > 0) go.sprite.setTint(0xffd2c0);
+      if (flashing) go.sprite.setTintFill(0xffffff);
+      else if (go.hitT > 0) go.sprite.setTint(0xffd2c0);
       else if (e.rare) go.sprite.setTint(RARE_TINT[e.kind] ?? 0xffe080);
       else go.sprite.clearTint();
       go.sprite.setDepth(5.5 + e.y / 10000);
+      if (go.rim) {
+        go.rim.setTexture(go.sprite.texture.key).setPosition(go.sprite.x, go.sprite.y).setRotation(go.sprite.rotation).setScale(go.sprite.scaleX * 1.08, go.sprite.scaleY * 1.08);
+        go.rim.setDepth(go.sprite.depth - 0.001);
+        // Cracked back: the halo turns orange and throbs — the window to strike.
+        if (e.cracked) go.rim.setTintFill(0xff8a40).setAlpha(0.5 + Math.sin(now / 110) * 0.15);
+        else go.rim.setTintFill(0xffd27a).setAlpha(0.38);
+      }
       if (e.kind === "beetle" || e.kind === "queen") {
         const crackTex = e.kind === "queen" ? ASSETS.enemyQueenCrack : ASSETS.enemyBeetleCrack;
         const baseTex = e.kind === "queen" ? ASSETS.enemyQueen : ASSETS.enemyBeetle;
@@ -495,12 +733,14 @@ export class BattleScene extends Phaser.Scene {
       }
       if (e.structure || e.boss || e.kind === "crab") {
         const w = Math.max(60, e.radius * 2.2);
-        const y = e.y - (e.kind === "tower" ? 118 : e.radius + 26);
+        const go = this.enemyGO[e.id];
+        const jolt = go && go.barShake > 0 && !this.reducedFx ? Math.sin(this.time.now / 18) * 3 * (go.barShake / 0.18) : 0;
+        const y = e.y - (e.kind === "tower" ? 118 : e.radius + 26) + jolt * 0.4;
         const f = Math.max(0, e.hp / e.maxHp);
         this.marks.fillStyle(0x1a1410, 0.75);
-        this.marks.fillRect(e.x - w / 2 - 2, y - 2, w + 4, 10);
+        this.marks.fillRect(e.x + jolt - w / 2 - 2, y - 2, w + 4, 10);
         this.marks.fillStyle(e.boss ? (e.cracked ? 0xff8a40 : 0xd04a3a) : e.structure ? 0xb890e0 : 0xe07a52, 1);
-        this.marks.fillRect(e.x - w / 2, y, w * f, 6);
+        this.marks.fillRect(e.x + jolt - w / 2, y, w * f, 6);
       }
     }
     // record-mouse mark lines, capped
@@ -528,7 +768,8 @@ export class BattleScene extends Phaser.Scene {
       if (s) sfx.play(s, { gap: s === "pop" || s === "scream" ? 0.12 : 0.06 });
     }
     if (ev.kind === "shellCrack" && ev.x !== undefined && ev.y !== undefined) {
-      this.shake(180, 0.004);
+      this.shakeTier("light");
+      this.hitStop(HITSTOP.shellCrack, 300);
       this.burst(ev.x, ev.y, ASSETS.spark, 10, 0xffb060);
       const ring = this.temp(this.add.circle(ev.x, ev.y, 8, 0xff8a40, 0).setDepth(8));
       ring.setStrokeStyle(2, 0xffb060, 0.9);
@@ -542,7 +783,8 @@ export class BattleScene extends Phaser.Scene {
     } else if (ev.kind === "capture" && ev.x !== undefined) {
       this.burst(ev.x!, ev.y ?? 0, ASSETS.markPing, 1, 0xa0e0d0);
     } else if (ev.kind === "blast" && ev.x !== undefined && ev.y !== undefined) {
-      this.shake(260, 0.008);
+      this.shakeTier("mid");
+      this.hitStop(HITSTOP.blast, 200);
       const scorch = this.add.image(ev.x, ev.y, ASSETS.scorch).setDepth(1.6).setScale(1.5).setAlpha(0.85);
       this.deco.push(scorch);
       this.burst(ev.x, ev.y, ASSETS.spark, 18, 0xffa040);
@@ -557,17 +799,19 @@ export class BattleScene extends Phaser.Scene {
         return !best || d < Math.hypot(best.x - ev.x!, best.y - ev.y!) ? e : best;
       }, null);
       if (ev.kind === "stomp") {
-        this.shake(320, 0.01);
+        this.shakeTier("heavy");
+        this.hitStop(HITSTOP.stomp);
         this.ring(ev.x, ev.y, 30, (src?.radius ?? 54) + 110, 0xe8d8b0, 460, 6);
         this.burst(ev.x, ev.y, ASSETS.puff, 16, 0xa89878);
       } else if (src) {
-        this.shake(140, 0.004);
+        this.shakeTier("light");
         this.sweepArc(src.x, src.y, src.facing, src.attackRange + 16, 1.2);
       }
     } else if (ev.kind === "summon" && ev.x !== undefined && ev.y !== undefined) {
       this.ring(ev.x, ev.y, 20, 120, 0xc4a35a, 520, 3);
     } else if (ev.kind === "structure" && ev.x !== undefined && ev.y !== undefined) {
-      this.shake(300, 0.007);
+      this.shakeTier("mid");
+      this.hitStop(HITSTOP.structure);
       this.burst(ev.x, ev.y - 40, ASSETS.puff, 22, 0xb8a8c8);
       this.burst(ev.x, ev.y - 40, ASSETS.spark, 10, 0xd8c0f0);
       const scorch = this.add.image(ev.x, ev.y, ASSETS.scorch).setDepth(1.6).setScale(1.2).setAlpha(0.6);
@@ -591,8 +835,15 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
-  private shake(ms: number, k: number): void {
-    if (!this.reducedFx) this.cameras.main.shake(ms, k);
+  /** A chip falls off a large enemy's health bar for every 10% it loses. */
+  private dropChip(e: SimEnemy, bucket: number): void {
+    if (this.reducedFx) return;
+    const w = Math.max(60, e.radius * 2.2);
+    const y = e.y - (e.kind === "tower" ? 118 : e.radius + 26);
+    const x = e.x - w / 2 + (w * (bucket + 0.5)) / 10;
+    const color = e.boss ? (e.cracked ? 0xff8a40 : 0xd04a3a) : e.structure ? 0xb890e0 : 0xe07a52;
+    const chip = this.temp(this.add.rectangle(x, y + 3, w / 10, 6, color).setDepth(9.2));
+    this.tweens.add({ targets: chip, y: y + 34, x: x + (Math.random() - 0.5) * 18, angle: (Math.random() - 0.5) * 120, alpha: 0, duration: 520, ease: "Quad.In", onComplete: () => chip.destroy() });
   }
 
   private floatText(x: number, y: number, s: string, color: string): void {
@@ -768,7 +1019,12 @@ export class BattleScene extends Phaser.Scene {
         cam.setZoom(Phaser.Math.Clamp(zoom, 0.2, 2.2));
         cam.centerOn(x, y);
       },
-      /** Pick a living mouse whose facing is mostly left; returns world pos or null. */
+      /** First living enemy of a kind (world pos), for framing previews. */
+      enemyAt: (kind: string) => {
+        const e = this.sim?.enemies.find((x) => x.alive && x.kind === kind);
+        return e ? { x: e.x, y: e.y, hp: e.hp / e.maxHp } : null;
+      },
+            /** Pick a living mouse whose facing is mostly left; returns world pos or null. */
       leftMouse: () => {
         const sim = this.sim;
         if (!sim) return null;
@@ -850,6 +1106,11 @@ export class BattleScene extends Phaser.Scene {
       g.shadow.destroy();
       g.glow.destroy();
       g.rareFx?.destroy();
+      g.rim?.destroy();
+    }
+    for (const p of this.sparks) {
+      p.life = 0;
+      p.im.setVisible(false);
     }
     this.fx?.clear();
     for (const o of [...this.transient]) o.destroy();
@@ -883,4 +1144,15 @@ function dashLine(
     d += seg;
     draw = !draw;
   }
+}
+
+function centroid(list: { x: number; y: number }[]): { x: number; y: number } | null {
+  if (!list.length) return null;
+  let x = 0;
+  let y = 0;
+  for (const p of list) {
+    x += p.x;
+    y += p.y;
+  }
+  return { x: x / list.length, y: y / list.length };
 }
