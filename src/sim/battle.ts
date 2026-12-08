@@ -19,6 +19,7 @@ import type {
 import { copyTraits, copyWeights, fitness } from "./traits";
 import { Terrain } from "./terrain";
 import { ENEMY_LABEL } from "./types";
+import { ELITE_IDS, MAX_TIDE, TIDES, eliteEligible, type EliteId } from "./tide";
 
 /**
  * Pre-battle post for a deploy group. "auto" keeps the default pincer layout;
@@ -55,6 +56,8 @@ export interface BattleConfig {
   maxMice?: number;
   /** Decorative / title flock: never resolve a win or loss. */
   ambient?: boolean;
+  /** Replay tier (1 = as designed). */
+  tide?: number;
 }
 
 export interface SimMouse {
@@ -169,6 +172,9 @@ export interface SimEnemy {
   ground: number;
   /** Decaying count of recent hits; big bodies only fit so many teeth. */
   hitLoad: number;
+  /** Elite affix id ("" none) and sim time of the last bite (for regen). */
+  elite: string;
+  lastBit: number;
 }
 
 export interface SimHazard {
@@ -312,6 +318,8 @@ export class BattleSim {
     this.rebuildHash();
     this.updateEnemies(t);
     this.updateHazards(t);
+    this.updateRockfall(t);
+    this.updateElites(t);
     this.refreshStats();
     this.checkOutcome();
   }
@@ -326,6 +334,9 @@ export class BattleSim {
   captainId = -1;
   captainGrp = -1;
   captainVet = "";
+  tide = 1;
+  private rockNext = -1;
+  private rockWarn: { x: number; y: number; t: number } | null = null;
   private frontStart = 0;
   private reserveLeft = 0;
 
@@ -534,7 +545,10 @@ export class BattleSim {
     // Enemies on the eastern third. Wagons start mid-west and run east.
     const kinds = config.stage.enemies;
     const east = this.width * 0.62;
-    for (const wave of kinds) {
+    const tide = TIDES[Math.max(1, Math.min(MAX_TIDE, config.tide ?? 1))]!;
+    this.tide = Math.max(1, Math.min(MAX_TIDE, config.tide ?? 1));
+    for (const wave0 of kinds) {
+      const wave = tide.countMul > 1 && wave0.count > 1 && wave0.kind !== "wagon" ? { ...wave0, count: Math.round(wave0.count * tide.countMul) } : wave0;
       const spread = wave.spread ?? 140;
       for (let i = 0; i < wave.count; i++) {
         let x: number;
@@ -561,6 +575,69 @@ export class BattleSim {
         this.addEnemy(wave.kind, x, y, rare);
       }
     }
+    if (tide.eliteShare > 0) {
+      // Own RNG so the elite roll never shifts the rest of the battle.
+      const er = new Rng((config.seed ?? 1) * 31 + this.tide * 7);
+      const pool = this.enemies.filter((e) => eliteEligible(e.kind, e.boss, e.structure));
+      const n = Math.max(1, Math.round(pool.length * tide.eliteShare));
+      for (let i = 0; i < n && pool.length; i++) {
+        const e = pool.splice(Math.floor(er.next() * pool.length), 1)[0]!;
+        this.makeElite(e, ELITE_IDS[Math.floor(er.next() * ELITE_IDS.length)]!);
+      }
+    }
+    if (tide.rockfall) this.rockNext = 15;
+  }
+
+  private updateElites(dt: number): void {
+    if (this.tide < 2) return;
+    for (const e of this.enemies) {
+      if (e.elite !== "regen" || !e.alive || e.captured || e.escaped) continue;
+      if (this.time - e.lastBit > 2 && e.hp < e.maxHp) {
+        const add = Math.min(e.maxHp - e.hp, e.maxHp * 0.03 * dt);
+        e.hp += add;
+        this.stats.regenHp += add;
+      }
+    }
+  }
+
+  private makeElite(e: SimEnemy, id: EliteId): void {
+    e.elite = id;
+    if (id === "thick") { e.hp *= 1.7; e.maxHp = e.hp; e.frontArmor *= 0.7; }
+    if (id === "swift") { e.speed *= 1.35; e.accel *= 1.3; }
+    this.stats.elites[id] = (this.stats.elites[id] ?? [0, 0]);
+    this.stats.elites[id]![0]++;
+  }
+
+  /** Tide 3: a rock comes down near the thickest part of the swarm, 1.6 s after a warning. */
+  private updateRockfall(dt: number): void {
+    if (this.rockNext < 0) return;
+    if (this.rockWarn) {
+      this.rockWarn.t -= dt;
+      if (this.rockWarn.t <= 0) {
+        const { x, y } = this.rockWarn;
+        this.rockWarn = null;
+        let hit = 0;
+        for (const m of this.mice) {
+          if (!m.alive || dist2(m.x, m.y, x, y) > 80 * 80) continue;
+          hit++;
+          this.hurtMouse(m, 34, "rock");
+        }
+        this.stats.rockHits += hit;
+        this.alert("rock" + this.nextHazard++, hit ? `落石砸中 ${hit} 只` : "落石砸空了", 0, x, y, "rock");
+      }
+      return;
+    }
+    this.rockNext -= dt;
+    if (this.rockNext > 0) return;
+    this.rockNext = 22;
+    let sx = 0, sy = 0, n = 0;
+    for (const m of this.mice) if (m.alive) { sx += m.x; sy += m.y; n++; }
+    if (!n) return;
+    const x = sx / n + this.rng.float(-60, 60);
+    const y = sy / n + this.rng.float(-60, 60);
+    this.rockWarn = { x, y, t: 1.6 };
+    this.stats.rockfalls++;
+    this.alert("rockwarn" + this.stats.rockfalls, "头顶有石头松动了", 0, x, y, "rockWarn");
   }
 
   private addEnemy(kind: EnemyKind, x0: number, y0: number, rare = false): SimEnemy {
@@ -619,6 +696,8 @@ export class BattleSim {
           think: 0,
           ground: 0,
           hitLoad: 0,
+          elite: "",
+          lastBit: -99,
         };
     this.enemies.push(e);
     return e;
@@ -1183,6 +1262,7 @@ export class BattleSim {
       if (e.hitLoad > slots) dmg *= slots / e.hitLoad;
     }
     e.hp -= dmg;
+    e.lastBit = this.time;
     m.dealt += dmg;
     e.hitX = m.x;
     e.hitY = m.y;
@@ -1946,6 +2026,21 @@ export class BattleSim {
       this.alert("tower" + e.id, left > 0 ? `一座哨塔塌了，还剩 ${left} 座` : "最后一座哨塔塌了", 0, e.x, e.y, "structure");
     }
     if (e.boss && how === "kill") this.stats.bossKilled = true;
+    if (e.elite) {
+      const rec = this.stats.elites[e.elite] ?? (this.stats.elites[e.elite] = [0, 0]);
+      rec[1]++;
+      if (how === "kill" && e.elite === "venom") {
+        this.hazards.push({ id: this.nextHazard++, kind: "poison", x: e.x, y: e.y, r: 70, ttl: 4, maxTtl: 4, strength: 8, owner: e.id });
+        this.stats.venomClouds++;
+        this.alert("venom" + e.id, "毒血虫倒下，原地冒起毒雾", 0, e.x, e.y, "poison");
+      }
+      if (how === "kill" && e.elite === "split") {
+        for (const s of [-1, 1]) this.addEnemy("ant", e.x + s * (e.radius + 14), e.y + this.rng.float(-12, 12));
+        this.stats.splitAnts += 2;
+        this.stats.enemiesStart += 2;
+        this.alert("split" + e.id, "它裂开了，钻出两只工蚁", 0, e.x, e.y, "summon");
+      }
+    }
     if (how === "kill" && this.gluttons > 0) this.feast(e);
     if (how === "capture") {
       e.captured = true;
@@ -2366,6 +2461,12 @@ function emptyStats(): BattleStats {
   return {
     reserveAt: -1,
     reserveWhy: "",
+    elites: {},
+    rockfalls: 0,
+    rockHits: 0,
+    venomClouds: 0,
+    splitAnts: 0,
+    regenHp: 0,
     captainAssists: 0,
     miceStart: 0,
     miceAlive: 0,
@@ -2402,7 +2503,7 @@ function emptyStats(): BattleStats {
   };
 }
 
-type DeathCause = "bite" | "sweep" | "blast" | "swarm" | "poison" | "bramble";
+type DeathCause = "bite" | "sweep" | "blast" | "swarm" | "poison" | "bramble" | "rock";
 
 function labelEnemy(kind: EnemyKind): string {
   switch (kind) {

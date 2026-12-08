@@ -913,3 +913,7 @@ body[data-screen="report"] .settings-panel, body[data-screen="debrief"] .setting
 @media (orientation: portrait) and (max-width: 600px) {
   .rotate-tip { display: block; position: absolute; left: 50%; transform: translateX(-50%); top: 96px; padding: 3px 10px; border-radius: 999px; font-size: 12px; color: var(--paper-2); background: rgba(26, 20, 16, 0.6); pointer-events: none; }
 }
+
+/* Batch F: tides */
+.tide-debrief { margin: 8px 0; font-size: 14px; line-height: 1.6; padding: 6px 10px; border-radius: 8px; background: rgba(90, 140, 200, 0.12); }
+.post:disabled { opacity: 0.4; cursor: not-allowed; }

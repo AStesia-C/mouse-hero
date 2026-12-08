@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import { BattleScene } from "../view/BattleScene";
+import { ELITES, MAX_TIDE, TIDES, TIDE_LABEL, tideReward, type EliteId } from "../sim/tide";
 import { MAX_FALLEN, MAX_VETERANS, foldCaptain, pickVeteran, vetScore, type Veteran } from "../sim/veterans";
 import { BattleSim, POST_CODE, POST_HOW, POST_LABEL, RESERVE_HOLD, type DeployGroup, type Post } from "../sim/battle";
 import { STAGES, getStage } from "../sim/stages";
@@ -174,6 +175,9 @@ export class GameApp {
   private deployPicks: DeployPick[] = [];
   /** Veteran chosen to lead the next sortie (id), if any. */
   private captainPick = "";
+  /** Tide picked per stage for the next sortie, and the tide of the battle in progress. */
+  private tidePick: Record<string, number> = {};
+  private battleTide = 1;
   private worker: Worker | null = null;
   private coach = "";
   private battleBeat = 0;
@@ -374,7 +378,9 @@ export class GameApp {
     this.seenMinor.clear();
     this.awaitingNet = false;
     const seed = stage.seed + (this.campaign.flags.firstBattleDone ? 3 : 0);
-    const sim = new BattleSim({ stage, deploy, seed, maxMice: Math.max(512, maxMice(this.campaign)) });
+    const tide = this.tideFor(stage);
+    this.battleTide = tide;
+    const sim = new BattleSim({ stage, deploy, seed, tide, maxMice: Math.max(512, maxMice(this.campaign)) });
     this.lastSim = sim;
     this.spoilNote = "";
     if (!stage.tutorialLoss && !stage.id.startsWith("preview")) {
@@ -454,7 +460,7 @@ export class GameApp {
     this.render(() => {
       const hud = el("div", { class: "hud" });
       const left = el("div", { class: "pill" },
-        el("div", { class: "k", text: `${MODE_LABEL[stage.mode]} · ${stage.name}` }),
+        el("div", { class: "k", text: `${MODE_LABEL[stage.mode]} · ${stage.name}${this.battleTide > 1 ? ` · ${TIDE_LABEL[this.battleTide]}` : ""}` }),
         el("div", { class: "v", text: stage.objective }),
         el("div", { class: "sub", "data-hud": "objective-sub", text: this.objectiveSub(sim, stage) }),
       );
@@ -701,7 +707,8 @@ export class GameApp {
     const incoming = stacksFromBattle(stage, st, kinds);
     const merged = addSamplesCapped(this.campaign, incoming);
     this.campaign = merged.campaign;
-    const paid = bankLoot(this.campaign, stage.id, st.cheeseLoot, st.biomassLoot);
+    const tide = sim.tide;
+    const paid = bankLoot(this.campaign, tide > 1 ? `${stage.id}@${tide}` : stage.id, st.cheeseLoot, st.biomassLoot);
     const first = stage.tutorialLoss && !this.campaign.flags.firstBattleDone;
     if (first) this.campaign.flags.firstBattleDone = true;
     if (stage.id === "iron-hill-rematch" && sim.outcome === "victory") this.campaign.flags.rematchDone = true;
@@ -716,6 +723,7 @@ export class GameApp {
     );
     const affLines = this.affixDebrief(deploy, st.aff);
     const vetLines = this.updateVeterans(sim, stage);
+    const tideLines = this.tideDebrief(sim, stage);
     this.persist();
     const extraStats: HTMLElement[] = [];
     if (st.blastDeaths) extraStats.push(stat("被炸飞", fmt(st.blastDeaths)));
@@ -756,7 +764,8 @@ export class GameApp {
         reward ? el("p", { class: "note reward", text: `首次通关：奶酪 +${reward.cheese}，生物质 +${reward.biomass}（${reward.note}）。` }) : null,
         el("p", { class: "note", text: `入库：${incoming.map((s) => `${s.label} ×${s.count}`).join("，") || "无"}。奶酪 +${paid.cheese}，生物质 +${paid.biomass}（来自 ${fmt(st.miceAlive)} 只回营的鼠）。` }),
         this.postLine(sim, deploy),
-        paid.share < 1 ? el("p", { class: "note", text: `这里已经打过 ${(this.campaign.runs[stage.id] ?? 1) - 1} 次，战利品按 ${Math.round(paid.share * 100)}% 发放（本场原值 奶酪 ${st.cheeseLoot} · 生物质 ${st.biomassLoot}）。` }) : null,
+        tideLines.length ? el("div", { class: "tide-debrief" }, el("b", { text: `${TIDE_LABEL[tide]}　` }), el("span", { text: tideLines.join("；") })) : null,
+        paid.share < 1 ? el("p", { class: "note", text: `这里${tide > 1 ? `（${TIDE_LABEL[tide]}）` : ""}已经打过 ${(this.campaign.runs[tide > 1 ? `${stage.id}@${tide}` : stage.id] ?? 1) - 1} 次，战利品按 ${Math.round(paid.share * 100)}% 发放（本场原值 奶酪 ${st.cheeseLoot} · 生物质 ${st.biomassLoot}）。` }) : null,
         merged.dropped > 0 ? el("p", { class: "note", text: `样本柜每叠上限 ${stackCap(this.campaign)}：溢出的 ${fmt(merged.dropped)} 份被压实丢弃。冷库升级可以放宽。` }) : null,
         vetLines.length ? el("div", { class: "vet-debrief" }, el("b", { text: "老兵　" }), el("span", { text: vetLines.join("；") })) : null,
         affLines.length ? el("div", { class: "aff-debrief" }, el("b", { text: "词条实况　" }), el("span", { text: affLines.join("；") })) : null,
@@ -936,6 +945,12 @@ export class GameApp {
         this.showBase();
       },
       doFuse: () => this.doFuse(),
+      /** Open tides up to t on a stage and pick t for the next sortie. */
+      tide: (id: string, t: number) => {
+        if (!this.campaign.cleared.includes(id)) this.campaign.cleared.push(id);
+        this.campaign.tides[id] = Math.max(1, t - 1);
+        this.tidePick[id] = t;
+      },
       report: () => {
         const r = this.campaign.lastReport;
         if (r) this.showReport(r, this.campaign.lastTemplates, this.asCfg());
@@ -1819,6 +1834,62 @@ export class GameApp {
     );
   }
 
+  private tideFor(stage: StageDef): number {
+    if (stage.tutorialLoss || stage.id.startsWith("preview")) return 1;
+    const want = this.tidePick[stage.id] ?? 1;
+    const open = Math.min(MAX_TIDE, (this.campaign.tides[stage.id] ?? 0) + 1);
+    return Math.max(1, Math.min(want, open, this.campaign.cleared.includes(stage.id) ? MAX_TIDE : 1));
+  }
+
+  /** Tide picker for a cleared node: tier n opens once tier n-1 is won. */
+  private tideRow(stage: StageDef): HTMLElement | null {
+    const c = this.campaign;
+    if (stage.tutorialLoss || !c.cleared.includes(stage.id)) return null;
+    const best = c.tides[stage.id] ?? 1;
+    const cur = this.tideFor(stage);
+    const row = el("div", { class: "posts tides" });
+    for (let t = 1; t <= MAX_TIDE; t++) {
+      const open = t <= best + 1;
+      const b = el("button", { class: `post${t === cur ? " on" : ""}`, text: `${TIDE_LABEL[t]}${t <= best ? " ✓" : ""}` }) as HTMLButtonElement;
+      b.disabled = !open;
+      b.addEventListener("click", () => { this.tidePick[stage.id] = t; this.showBase(); });
+      row.append(b);
+    }
+    const r = TIDES[cur]!;
+    const rw = tideReward(cur);
+    const desc = cur === 1 ? "按原设计打。" :
+      `敌人 +${Math.round((r.countMul - 1) * 100)}%（车队不加），约 ${Math.round(r.eliteShare * 100)}% 变成精英（随机词条）${r.rockfall ? "，每 22 秒落石一次（先预警 1.6 秒）" : ""}。首次打赢：奶酪 +${rw.cheese}，生物质 +${rw.biomass}；新潮位的战利品从 100% 重新算。`;
+    return el("div", { class: "captain-box deploy-pick" }, el("div", { text: "潮位" }), el("div", { class: "meta", text: desc }), row);
+  }
+
+  private tideDebrief(sim: BattleSim, stage: StageDef): string[] {
+    const c = this.campaign;
+    const st = sim.stats;
+    const lines: string[] = [];
+    for (const [id, [n, down]] of Object.entries(st.elites)) {
+      const d = ELITES[id as EliteId];
+      if (!d) continue;
+      const book = c.eliteBook[id] ?? (c.eliteBook[id] = { seen: 0, killed: 0, first: stage.name });
+      const fresh = book.seen === 0;
+      book.seen += n;
+      book.killed += down;
+      let extra = "";
+      if (id === "venom" && st.venomClouds) extra = `，留下 ${st.venomClouds} 团毒雾`;
+      if (id === "split" && st.splitAnts) extra = `，裂出 ${st.splitAnts} 只工蚁`;
+      if (id === "regen" && st.regenHp >= 1) extra = `，一共回了 ${Math.round(st.regenHp)} 血`;
+      lines.push(`${fresh ? "新精英 " : ""}「${d.name}」${n} 只，倒下 ${down}${extra}`);
+    }
+    if (st.rockfalls) lines.push(`落石 ${st.rockfalls} 次，砸中 ${st.rockHits} 只`);
+    if (sim.tide > 1 && sim.outcome === "victory" && (c.tides[stage.id] ?? 1) < sim.tide) {
+      c.tides[stage.id] = sim.tide;
+      const rw = tideReward(sim.tide);
+      c.cheese += rw.cheese;
+      c.biomass += rw.biomass;
+      lines.push(`首次打赢这个潮位：奶酪 +${rw.cheese}，生物质 +${rw.biomass}${sim.tide < MAX_TIDE ? `，${TIDE_LABEL[sim.tide + 1]} 开放` : ""}`);
+    }
+    return lines;
+  }
+
   /** Fold the captain's battle in and enlist this battle's standout survivor. Returns the debrief lines. */
   private updateVeterans(sim: BattleSim, stage: StageDef): string[] {
     const c = this.campaign;
@@ -1974,6 +2045,8 @@ export class GameApp {
     go.setAttribute("data-guide", "sortie");
     (go as HTMLButtonElement).disabled = !det.open || over || total <= 0 || c.cheese < cost;
     box.append(det.el);
+    const tr = det.open ? this.tideRow(det.stage) : null;
+    if (tr) box.append(tr);
     box.append(el("div", { class: "row", style: "margin:8px 0 4px" }, go));
     box.append(el("h3", { style: "font-size:18px;margin-top:12px", text: "战役地图" }));
     const map = campaignMap(c, { selected: this.selectedNode, onSelect: (id) => { this.selectedNode = id; this.showBase(); } });

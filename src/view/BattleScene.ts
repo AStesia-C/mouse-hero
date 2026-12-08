@@ -1,3 +1,4 @@
+import { ELITES, type EliteId } from "../sim/tide";
 import Phaser from "phaser";
 import { generateTextures } from "../assets/sprites";
 import { ASSETS, ENEMY_TEXTURE, MOUSE_DEAD_TEXTURE, MOUSE_TEXTURE } from "../assets/manifest";
@@ -564,6 +565,9 @@ export class BattleScene extends Phaser.Scene {
     if (e.boss) {
       // A gold halo between the swarm (depth 5.x) and the boss sprite: the boss outline always reads against a ring of mice.
       rim = this.add.image(e.x, e.y, tex).setDepth(5.45).setScale(sc * 1.08).setTintFill(0xffd27a).setAlpha(0.4);
+    } else if (e.elite) {
+      // Elite: a coloured outline in its affix colour, so a tide-2 field reads at a glance.
+      rim = this.add.image(e.x, e.y, tex).setDepth(5.45).setScale(sc * 1.14).setTintFill(ELITES[e.elite as EliteId]?.color ?? 0xffffff).setAlpha(0.55);
     }
     this.enemyGO.push({ shadow, sprite, glow, rareFx, lastX: e.x, lastY: e.y, baseScale: sc, lastHp: e.hp, hitT: 0, phase: Math.random() * 6, gone: false, flashAt: 0, barShake: 0, bucket: 10, rim });
   }
@@ -757,7 +761,9 @@ export class BattleScene extends Phaser.Scene {
         go.rim.setTexture(go.sprite.texture.key).setPosition(go.sprite.x, go.sprite.y).setRotation(go.sprite.rotation).setScale(go.sprite.scaleX * 1.08, go.sprite.scaleY * 1.08);
         go.rim.setDepth(go.sprite.depth - 0.001);
         // Cracked back: the halo turns orange and throbs — the window to strike.
-        if (e.cracked) go.rim.setTintFill(0xff8a40).setAlpha(0.5 + Math.sin(now / 110) * 0.15);
+        if (e.elite && !e.boss) {
+          go.rim.setScale(go.sprite.scaleX * 1.14, go.sprite.scaleY * 1.14).setAlpha(0.45 + Math.sin(now / 260 + e.id) * 0.12);
+        } else if (e.cracked) go.rim.setTintFill(0xff8a40).setAlpha(0.5 + Math.sin(now / 110) * 0.15);
         else go.rim.setTintFill(0xffd27a).setAlpha(0.38);
       }
       if (e.kind === "beetle" || e.kind === "queen") {
@@ -930,6 +936,19 @@ export class BattleScene extends Phaser.Scene {
       }
     } else if (ev.kind === "summon" && ev.x !== undefined && ev.y !== undefined) {
       this.ring(ev.x, ev.y, 20, 120, 0xc4a35a, 520, 3);
+    } else if (ev.kind === "rockWarn" && ev.x !== undefined && ev.y !== undefined) {
+      // Warning ring shrinking onto the impact point over the 1.6 s fuse.
+      const ring = this.temp(this.add.circle(ev.x, ev.y, 120, 0xff5030, 0.08).setDepth(8));
+      ring.setStrokeStyle(3, 0xff6a40, 0.9);
+      this.tweens.add({ targets: ring, radius: 80, alpha: 0.6, duration: 1600 / Math.max(0.5, this.timeScale), onComplete: () => ring.destroy() });
+    } else if (ev.kind === "rock" && ev.x !== undefined && ev.y !== undefined) {
+      this.shakeTier("mid");
+      this.hitStop(HITSTOP.blast, 200);
+      const im = this.add.image(ev.x, ev.y, ASSETS.rock).setDepth(3.2).setScale(0.9).setRotation(Math.random() * 6);
+      this.deco.push(im);
+      this.burst(ev.x, ev.y, ASSETS.puff, 12, 0x8a7a60);
+      this.ring(ev.x, ev.y, 10, 90, 0xd0b080, 360, 4);
+      sfx.play("stomp", { gap: 0.1 });
     } else if (ev.kind === "structure" && ev.x !== undefined && ev.y !== undefined) {
       this.shakeTier("mid");
       this.hitStop(HITSTOP.structure);

@@ -193,6 +193,13 @@ export interface BattleStats {
   /** Second the reserve joined, and why (lost / near / time); -1 if there was none. */
   reserveAt: number;
   reserveWhy: string;
+  /** Elite affix → [spawned, removed]; rockfall count / mice hit; venom clouds; ants split out; hp regenerated. */
+  elites: Record<string, [number, number]>;
+  rockfalls: number;
+  rockHits: number;
+  venomClouds: number;
+  splitAnts: number;
+  regenHp: number;
   /** Bites by the captain's group that landed near a living captain (the +10%). */
   captainAssists: number;
   miceStart: number;
@@ -253,7 +260,9 @@ export interface BattleEvent {
     | "nibble"
     | "dodge"
     | "scream"
-    | "pop";
+    | "pop"
+    | "rock"
+    | "rockWarn";
   text: string;
   x?: number;
   y?: number;

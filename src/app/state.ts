@@ -1,3 +1,4 @@
+import { ELITE_IDS, MAX_TIDE } from "../sim/tide";
 import { MAX_FALLEN, MAX_VETERANS, type Veteran } from "../sim/veterans";
 import type { ReportCard } from "../sim/report";
 import type { EnemyKind, MouseRole, SampleKind, SampleStack, Template, TemplateOrigin } from "../sim/types";
@@ -46,10 +47,14 @@ export interface Campaign {
   /** Named mice picked from real battle records (v6), and the ones that fell. */
   veterans: Veteran[];
   fallen: Veteran[];
+  /** Highest tide cleared per stage (v7; 1 = cleared as designed). */
+  tides: Record<string, number>;
+  /** Elite affixes met: how many showed up, how many went down, where first seen (v7). */
+  eliteBook: Record<string, { seen: number; killed: number; first: string }>;
 }
 
 export const SAVE_KEY = "mouse-hero-save";
-export const SAVE_VERSION = 6;
+export const SAVE_VERSION = 7;
 
 export function newCampaign(): Campaign {
   return {
@@ -76,6 +81,8 @@ export function newCampaign(): Campaign {
     runs: {},
     veterans: [],
     fallen: [],
+    tides: {},
+    eliteBook: {},
     bestiary: {},
     sorties: 0,
   };
@@ -98,6 +105,7 @@ export function recordResult(c: Campaign, stageId: string, victory: boolean): { 
   let reward: { cheese: number; biomass: number; note: string } | null = null;
   if (victory) {
     if (!c.cleared.includes(stageId)) c.cleared.push(stageId);
+    c.tides[stageId] = Math.max(c.tides[stageId] ?? 0, 1);
     const node = nodeOf(stageId);
     if (node && !c.rewarded.includes(stageId) && (node.reward.cheese > 0 || node.reward.biomass > 0)) {
       c.rewarded.push(stageId);
@@ -265,6 +273,12 @@ const STEPS: Record<number, (c: Raw) => Raw> = {
   },
   // v5 -> v6: veterans. Nobody has a record yet, so both lists start empty.
   5: (c) => ({ ...c, veterans: Array.isArray(c.veterans) ? c.veterans : [], fallen: Array.isArray(c.fallen) ? c.fallen : [] }),
+  // v6 -> v7: tide tiers and the elite book. Every cleared stage counts as tide 1.
+  6: (c) => {
+    const tides: Raw = {};
+    if (Array.isArray(c.cleared)) for (const id of c.cleared) if (typeof id === "string") tides[id] = 1;
+    return { ...c, tides, eliteBook: {} };
+  },
 };
 
 function migrateSteps(src: Raw, from: number): Raw {
@@ -432,6 +446,8 @@ function sanitize(src: Raw, k: { n: number }): Campaign {
     lab: { ...base.lab },
     branch: {},
     runs: {},
+    tides: {},
+    eliteBook: {},
     veterans: fixVets(src.veterans, true, k),
     fallen: fixVets(src.fallen, false, k),
     archive: [],
@@ -451,7 +467,16 @@ function sanitize(src: Raw, k: { n: number }): Campaign {
   const arch = Array.isArray(src.archive) ? src.archive.map((t) => fixTemplate(t, k)) : [];
   const size = Math.max(archiveSize(c), arch.length);
   c.archive = Array.from({ length: size }, (_, i) => arch[i] ?? null);
+  const tidesIn = isObj(src.tides) ? src.tides : {};
+  if (src.tides !== undefined && !isObj(src.tides)) k.n++;
+  for (const [id, n] of Object.entries(tidesIn)) c.tides[id] = Math.round(num(n, 1, 1, MAX_TIDE, k));
+  const bookIn = isObj(src.eliteBook) ? src.eliteBook : {};
+  for (const [id, r] of Object.entries(bookIn)) {
+    if (!(ELITE_IDS as string[]).includes(id) || !isObj(r)) { k.n++; continue; }
+    c.eliteBook[id] = { seen: Math.round(num(r.seen, 0, 0, 1e7, k)), killed: Math.round(num(r.killed, 0, 0, 1e7, k)), first: typeof r.first === "string" ? r.first : "" };
+  }
   if (c.flags.rematchDone && !c.cleared.includes("iron-hill-rematch")) c.cleared.push("iron-hill-rematch");
+  for (const id of c.cleared) if (!c.tides[id]) c.tides[id] = 1;
   if (c.flags.firstBattleDone && !c.played.includes("iron-hill")) c.played.push("iron-hill");
   c.guideSeen = seedGuideSeen(c);
   refreshUnlocks(c);
