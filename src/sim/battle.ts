@@ -41,6 +41,8 @@ export interface DeployGroup {
   template: Template;
   count: number;
   post?: Post;
+  /** Veteran leading this group: its mouse spawns first in the group, tougher by its battles survived. */
+  captain?: { id: string; battles: number };
 }
 
 export interface BattleConfig {
@@ -98,6 +100,16 @@ export interface SimMouse {
   /** Post code (POST_CODE) and seconds left in reserve. */
   post: number;
   hold: number;
+  /** Deploy group index, and the real per-mouse deeds used to pick veterans. */
+  grp: number;
+  kills: number;
+  cracks: number;
+  caps: number;
+  rear: number;
+  dealt: number;
+  taken: number;
+  diedAt: number;
+  cause: string;
 }
 
 /** Cheese per kill (×2 for a live capture). The queen pays through the boss bonus instead. */
@@ -310,6 +322,10 @@ export class BattleSim {
     return out;
   }
 
+  /** Captain mouse id (-1 none), its group and the veteran id it carries. */
+  captainId = -1;
+  captainGrp = -1;
+  captainVet = "";
   private frontStart = 0;
   private reserveLeft = 0;
 
@@ -435,7 +451,8 @@ export class BattleSim {
     const cols = 20;
     const rows = Math.max(1, Math.ceil(planned / cols));
 
-    for (const g of groups) {
+    for (let gi = 0; gi < groups.length; gi++) {
+      const g = groups[gi]!;
       const n = Math.max(0, Math.min(remain, Math.round(g.count * scale)));
       const role = g.template.role;
       const def = ROLE_DEFS[role];
@@ -484,7 +501,18 @@ export class BattleSim {
           shoutT: 0,
           post: POST_CODE[g.post ?? "auto"],
           hold: 0,
+          grp: gi,
+          kills: 0, cracks: 0, caps: 0, rear: 0, dealt: 0, taken: 0, diedAt: -1, cause: "",
         };
+        if (g.captain && i === 0) {
+          // A veteran is the same mouse with more scar tissue: +12% hp per battle survived, at most +60%.
+          const mul = 1 + Math.min(0.6, 0.12 * Math.max(1, g.captain.battles));
+          m.hp *= mul;
+          m.maxHp = m.hp;
+          this.captainId = m.id;
+          this.captainGrp = gi;
+          this.captainVet = g.captain.id;
+        }
         const ids = m.aff;
         m.af = affixBits(ids);
         m.syn = synergyBits(ids);
@@ -1134,6 +1162,13 @@ export class BattleSim {
       m.kiteT = 0.18 + m.weights.kite * 0.42;
     }
     if (e.marked > 0.2) dmg *= 1 + e.marked * 0.25;
+    if (this.captainId >= 0 && m.grp === this.captainGrp && m.id !== this.captainId) {
+      const cap = this.mice[this.captainId]!;
+      if (cap.alive && dist2(cap.x, cap.y, m.x, m.y) < 110 * 110) {
+        dmg *= 1.1;
+        this.stats.captainAssists++;
+      }
+    }
     if (m.af !== 0) dmg = this.affixMelee(m, e, ang, mul, dmg);
     if (m.weights.capture > 0.4 && e.hp < e.maxHp * 0.38) {
       dmg *= 0.35; // hold the blade for a live capture
@@ -1148,6 +1183,7 @@ export class BattleSim {
       if (e.hitLoad > slots) dmg *= slots / e.hitLoad;
     }
     e.hp -= dmg;
+    m.dealt += dmg;
     e.hitX = m.x;
     e.hitY = m.y;
     if (e.kind === "bomber" && e.hp < e.maxHp * 0.45) {
@@ -1157,10 +1193,12 @@ export class BattleSim {
     const shelled = e.kind === "beetle" || e.kind === "queen";
     if (shelled && ang > Math.PI - e.rearCone) {
       this.stats.rearHits++;
+      m.rear++;
       e.crack += dmg * (m.af & AB.sharpSpot ? 0.85 : 0.65);
       const need = e.kind === "queen" ? 0.09 : 0.18;
       if (!e.cracked && e.crack > e.maxHp * need && this.crackSkill(m) > 0.28) {
         e.cracked = true;
+        m.cracks++;
         e.stun = e.kind === "queen" ? 1.2 : 0.7;
         e.frontArmor = Math.min(1, e.frontArmor + 0.45);
         if (e.kind === "queen") {
@@ -1179,7 +1217,10 @@ export class BattleSim {
       }
     }
 
-    if (e.hp <= 0) this.killEnemy(e, "kill");
+    if (e.hp <= 0) {
+      m.kills++;
+      this.killEnemy(e, "kill");
+    }
   }
 
   private throwNet(m: SimMouse, e: SimEnemy): void {
@@ -1213,6 +1254,7 @@ export class BattleSim {
     }
     this.stats.netsLanded++;
     if (canCapture && e.captureProg >= 1 && e.hp > 0) {
+      m.caps++;
       this.killEnemy(e, "capture");
     } else if (!this.headless && this.stats.netsLanded === 3) {
       this.alert("nets", "拦截网已经张开", 6, nx, ny);
@@ -1487,11 +1529,16 @@ export class BattleSim {
       dmg = this.affixHurt(m, dmg, cause);
       if (dmg <= 0) return;
     }
-    m.hp -= dmg * (m.ground === 3 ? 0.85 : 1);
+    const took = dmg * (m.ground === 3 ? 0.85 : 1);
+    m.hp -= took;
+    m.taken += Math.min(took, m.hp + took);
     m.flash = 0.14;
     if (m.hp <= 0) {
       m.alive = false;
       m.hp = 0;
+      m.diedAt = this.time;
+      m.cause = cause;
+      if (m.id === this.captainId) this.alert("captain", "队长倒下了", 0, m.x, m.y, "alert");
       if (m.af !== 0) this.affixDeath(m, src);
       this.stats.miceAlive = Math.max(0, this.stats.miceAlive - 1);
       this.stats.samplesFailure += 1;
@@ -2319,6 +2366,7 @@ function emptyStats(): BattleStats {
   return {
     reserveAt: -1,
     reserveWhy: "",
+    captainAssists: 0,
     miceStart: 0,
     miceAlive: 0,
     enemiesStart: 0,

@@ -873,3 +873,11 @@ body[data-screen="report"] .settings-panel, body[data-screen="debrief"] .setting
 .deploy-pick .posts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .deploy-pick .post { font: inherit; font-size: 12px; padding: 4px 9px; min-height: 30px; border-radius: 999px; border: 1px solid rgba(120, 90, 50, 0.35); background: rgba(255, 250, 238, 0.7); color: #5a4630; cursor: pointer; }
 .deploy-pick .post.on { background: #b9853a; color: #fff8ea; border-color: #b9853a; }
+
+/* Batch D2: veterans */
+.captain-box { margin: 8px 0; padding: 8px 10px; border-radius: 10px; background: rgba(255, 248, 230, 0.6); border: 1px dashed rgba(150, 110, 60, 0.4); }
+.vet-debrief { margin: 8px 0; font-size: 14px; line-height: 1.6; }
+.roster { margin-top: 16px; }
+.roster .vet { padding: 8px 10px; margin: 6px 0; border-radius: 10px; background: rgba(255, 250, 238, 0.7); border: 1px solid rgba(120, 90, 50, 0.2); }
+.roster .vet.fallen { opacity: 0.72; filter: grayscale(0.6); }
+.roster .vet ul { margin: 4px 0 0 18px; padding: 0; font-size: 13px; color: #6b5640; }

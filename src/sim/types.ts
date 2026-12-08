@@ -193,6 +193,8 @@ export interface BattleStats {
   /** Second the reserve joined, and why (lost / near / time); -1 if there was none. */
   reserveAt: number;
   reserveWhy: string;
+  /** Bites by the captain's group that landed near a living captain (the +10%). */
+  captainAssists: number;
   miceStart: number;
   miceAlive: number;
   enemiesStart: number;

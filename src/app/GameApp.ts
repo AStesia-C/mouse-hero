@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import { BattleScene } from "../view/BattleScene";
+import { MAX_FALLEN, MAX_VETERANS, foldCaptain, pickVeteran, vetScore, type Veteran } from "../sim/veterans";
 import { BattleSim, POST_CODE, POST_HOW, POST_LABEL, RESERVE_HOLD, type DeployGroup, type Post } from "../sim/battle";
 import { STAGES, getStage } from "../sim/stages";
 
@@ -171,6 +172,8 @@ export class GameApp {
   private lastFuel = 0;
   private trained: Template[] = [];
   private deployPicks: DeployPick[] = [];
+  /** Veteran chosen to lead the next sortie (id), if any. */
+  private captainPick = "";
   private worker: Worker | null = null;
   private coach = "";
   private battleBeat = 0;
@@ -706,6 +709,7 @@ export class GameApp {
       st.bossKilled,
     );
     const affLines = this.affixDebrief(deploy, st.aff);
+    const vetLines = this.updateVeterans(sim, stage);
     this.persist();
     const extraStats: HTMLElement[] = [];
     if (st.blastDeaths) extraStats.push(stat("被炸飞", fmt(st.blastDeaths)));
@@ -748,6 +752,7 @@ export class GameApp {
         this.postLine(sim, deploy),
         paid.share < 1 ? el("p", { class: "note", text: `这里已经打过 ${(this.campaign.runs[stage.id] ?? 1) - 1} 次，战利品按 ${Math.round(paid.share * 100)}% 发放（本场原值 奶酪 ${st.cheeseLoot} · 生物质 ${st.biomassLoot}）。` }) : null,
         merged.dropped > 0 ? el("p", { class: "note", text: `样本柜每叠上限 ${stackCap(this.campaign)}：溢出的 ${fmt(merged.dropped)} 份被压实丢弃。冷库升级可以放宽。` }) : null,
+        vetLines.length ? el("div", { class: "vet-debrief" }, el("b", { text: "老兵　" }), el("span", { text: vetLines.join("；") })) : null,
         affLines.length ? el("div", { class: "aff-debrief" }, el("b", { text: "词条实况　" }), el("span", { text: affLines.join("；") })) : null,
         firsts.length ? el("p", { class: "note reward", text: `图鉴新页：${firsts.map((k) => ENEMY_LABEL[k]).join("、")}。去「图鉴」看解剖备忘。` }) : null,
         this.spoilNote ? el("p", { class: "note", text: this.spoilNote }) : null,
@@ -1580,7 +1585,26 @@ export class GameApp {
     go.disabled = !!why || poor;
     vat.append(el("div", { class: "row" }, go, el("span", { class: "note", text: why ?? (poor ? "奶酪或生物质不够" : "") })));
     box.append(vat);
+    box.append(this.rosterBlock());
     return box;
+  }
+
+  private rosterBlock(): HTMLElement {
+    const c = this.campaign;
+    const wrap = el("div", { class: "roster" }, el("h3", { style: "font-size:18px", text: `老兵名册 ${c.veterans.length}/${MAX_VETERANS}` }));
+    if (!c.veterans.length) wrap.append(el("p", { class: "note", text: "还没有。一场里击杀、破壳或捕获远超同伴、并且活着回来的那一只，会被记下来。" }));
+    const card = (v: Veteran) => el("div", { class: `vet${v.alive ? "" : " fallen"}` },
+      el("b", { text: `「${v.title}」` }),
+      el("span", { class: "meta", text: ` ${ROLE_LABEL[v.role]} · ${v.templateName || "未知模板"} · 起于${v.origin} · ${v.battles} 场 · 击杀 ${v.kills} · 破壳 ${v.cracks} · 捕获 ${v.caps} · 侧后 ${v.rear} 口` }),
+      v.fell ? el("div", { class: "meta", text: `阵亡：${v.fell}` }) : null,
+      el("ul", {}, ...v.log.map((l) => el("li", { text: l }))),
+    );
+    for (const v of c.veterans) wrap.append(card(v));
+    if (c.fallen.length) {
+      wrap.append(el("h3", { style: "font-size:16px;margin-top:10px", text: "纪念墙" }));
+      for (const v of c.fallen) wrap.append(card(v));
+    }
+    return wrap;
   }
 
   private doFuse(): void {
@@ -1789,6 +1813,44 @@ export class GameApp {
     );
   }
 
+  /** Fold the captain's battle in and enlist this battle's standout survivor. Returns the debrief lines. */
+  private updateVeterans(sim: BattleSim, stage: StageDef): string[] {
+    const c = this.campaign;
+    const lines: string[] = [];
+    if (sim.captainVet) {
+      const idx = c.veterans.findIndex((v) => v.id === sim.captainVet);
+      if (idx >= 0) {
+        const v = foldCaptain(c.veterans[idx]!, sim, stage.name);
+        const assist = sim.stats.captainAssists ? `，身边同队咬出 ${fmt(sim.stats.captainAssists)} 口加成` : "";
+        if (v.alive) {
+          c.veterans[idx] = v;
+          lines.push(`队长「${v.title}」回营（${v.log[0]!.replace(/^[^：]*：/, "")}${assist}）`);
+        } else {
+          c.veterans.splice(idx, 1);
+          c.fallen = [v, ...c.fallen].slice(0, MAX_FALLEN);
+          if (this.captainPick === v.id) this.captainPick = "";
+          lines.push(`队长「${v.title}」没有回来：${v.fell}${assist}。名字留在档案室的纪念墙上`);
+        }
+      }
+    }
+    const fresh = pickVeteran(sim, stage.name, (id) => findTemplate(c, id)?.name ?? id, c.serial * 1000 + c.sorties, [...c.veterans, ...c.fallen].map((v) => v.title));
+    if (fresh) {
+      if (c.veterans.length < MAX_VETERANS) {
+        c.veterans.push(fresh);
+        lines.push(`新老兵「${fresh.title}」：${fresh.log[0]!.replace(/^[^：]*：/, "")}。可以在复制车间让它带队`);
+      } else {
+        let low = 0;
+        c.veterans.forEach((v, i) => { if (vetScore(v) < vetScore(c.veterans[low]!)) low = i; });
+        if (vetScore(fresh) > vetScore(c.veterans[low]!)) {
+          const old = c.veterans[low]!;
+          c.veterans[low] = fresh;
+          lines.push(`新老兵「${fresh.title}」顶替了名册里记录最薄的「${old.title}」`);
+        }
+      }
+    }
+    return lines;
+  }
+
   /** One line per explicit post, from the real per-mouse outcome. Nothing if every group was on auto. */
   private postLine(sim: BattleSim, deploy: DeployGroup[]): HTMLElement | null {
     const used = [...new Set(deploy.map((g) => g.post ?? "auto"))].filter((k) => k !== "auto");
@@ -1856,6 +1918,23 @@ export class GameApp {
     });
     box.append(list);
     box.append(el("p", { class: "note", text: `阵位只决定开场站位、何时入场和先咬谁，不加数值。预备队最多等 ${RESERVE_HOLD} 秒。` }));
+    if (c.veterans.length) {
+      const capRow = el("div", { class: "posts captains" });
+      const opts: [string, string][] = [["", "不带队长"], ...c.veterans.map((v): [string, string] => [v.id, `「${v.title}」${ROLE_LABEL[v.role]}`])];
+      for (const [id, label] of opts) {
+        const b = el("button", { class: `post${this.captainPick === id ? " on" : ""}`, text: label });
+        b.addEventListener("click", () => { this.captainPick = id; this.showBase(); });
+        capRow.append(b);
+      }
+      const cur = c.veterans.find((v) => v.id === this.captainPick);
+      const has = cur && this.deployPicks.some((p) => { const t = findTemplate(c, p.templateId); return p.count > 0 && t && t.role === cur.role; });
+      box.append(el("div", { class: "captain-box deploy-pick" },
+        el("div", { text: "队长" }),
+        el("div", { class: "meta", text: cur
+          ? (has ? `「${cur.title}」带领一队${ROLE_LABEL[cur.role]}：它自己多 ${Math.round(Math.min(0.6, 0.12 * cur.battles) * 100)}% 血（每活过一场 +12%），身边 110 px 内同队的鼠多咬 10%。它死了就是真的死了。` : `这次没有带${ROLE_LABEL[cur.role]}，队长留在营里。`)
+          : "老兵是从真实战斗里挑出来的鼠。让一只带队，它会跟着这一队出生。" }),
+        capRow));
+    }
 
     const addRow = el("div", { class: "choices", style: "margin-top:10px" });
     for (const t of options) {
@@ -1957,6 +2036,11 @@ export class GameApp {
       const t = findTemplate(this.campaign, p.templateId);
       if (!t) continue;
       groups.push({ template: t, count: p.count, post: p.post ?? "auto" });
+    }
+    const cap = this.campaign.veterans.find((v) => v.id === this.captainPick);
+    if (cap) {
+      const g = groups.find((x) => x.template.id === cap.templateId) ?? groups.find((x) => x.template.role === cap.role);
+      if (g) g.captain = { id: cap.id, battles: cap.battles };
     }
     return groups;
   }

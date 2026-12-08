@@ -455,6 +455,9 @@ export class BattleScene extends Phaser.Scene {
     this.enemyGO.push({ shadow, sprite, glow, rareFx, lastX: e.x, lastY: e.y, baseScale: sc, lastHp: e.hp, hitT: 0, phase: Math.random() * 6, gone: false, flashAt: 0, barShake: 0, bucket: 10, rim });
   }
 
+  /** Gold ring that follows the captain mouse (veteran) while it lives. */
+  private capMark: Phaser.GameObjects.Arc | null = null;
+
   private syncUnits(delta: number): void {
     const sim = this.sim;
     if (!sim) return;
@@ -465,6 +468,7 @@ export class BattleScene extends Phaser.Scene {
       const go = this.miceGO[i];
       if (!go) continue;
       if (!m.alive) {
+        if (i === sim.captainId) this.capMark?.setVisible(false);
         if (!go.dead) {
           go.dead = true;
           go.sprite.setTexture(MOUSE_DEAD_TEXTURE[m.role] ?? ASSETS.mouseSwordDead);
@@ -517,6 +521,10 @@ export class BattleScene extends Phaser.Scene {
       }
       if (m.flash > 0.11 && !go.dead && this.mode === "battle") this.spark(m.x, m.y - 4, 0, -1, 0xff6a50, 50);
       go.sprite.setPosition(m.x + ox, m.y + oy);
+      if (i === sim.captainId) {
+        if (!this.capMark) this.capMark = this.add.circle(m.x, m.y, 13).setStrokeStyle(2.5, 0xffd27a, 0.95).setDepth(6.2);
+        this.capMark.setPosition(m.x + ox, m.y + oy).setVisible(true).setScale(1 + 0.08 * Math.sin(now0 / 160));
+      }
       go.shadow.setPosition(m.x, m.y + 7).setScale(0.45 * (1 - bob * 0.05));
       applySideFacing(go.sprite, m.facing, wobble);
       go.sprite.setDepth(5 + m.y / 10000);
@@ -1000,6 +1008,10 @@ export class BattleScene extends Phaser.Scene {
       outcome: () => this.sim?.outcome ?? "idle",
       mode: () => this.mode,
       mice: () => this.sim?.livingMice() ?? 0,
+      captain: () => {
+        const m = this.sim && this.sim.captainId >= 0 ? this.sim.mice[this.sim.captainId] : undefined;
+        return m ? { x: m.x, y: m.y, alive: m.alive } : null;
+      },
       enemies: () => this.sim?.livingEnemies() ?? 0,
       view: () => ({
         scaleW: this.scale.width,
@@ -1097,6 +1109,8 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private clearUnits(): void {
+    this.capMark?.destroy();
+    this.capMark = null;
     for (const g of this.miceGO) {
       g.sprite.destroy();
       g.shadow.destroy();

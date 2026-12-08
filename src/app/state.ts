@@ -1,3 +1,4 @@
+import { MAX_FALLEN, MAX_VETERANS, type Veteran } from "../sim/veterans";
 import type { ReportCard } from "../sim/report";
 import type { EnemyKind, MouseRole, SampleKind, SampleStack, Template, TemplateOrigin } from "../sim/types";
 import { absorb } from "../sim/samples";
@@ -42,10 +43,13 @@ export interface Campaign {
   runs: Record<string, number>;
   bestiary: Record<string, BestiaryEntry>;
   sorties: number;
+  /** Named mice picked from real battle records (v6), and the ones that fell. */
+  veterans: Veteran[];
+  fallen: Veteran[];
 }
 
 export const SAVE_KEY = "mouse-hero-save";
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
 
 export function newCampaign(): Campaign {
   return {
@@ -70,6 +74,8 @@ export function newCampaign(): Campaign {
     lab: { furnace: 1, cold: 1, archive: 1, workshop: 1, field: 1 },
     branch: {},
     runs: {},
+    veterans: [],
+    fallen: [],
     bestiary: {},
     sorties: 0,
   };
@@ -257,6 +263,8 @@ const STEPS: Record<number, (c: Raw) => Raw> = {
     if (Array.isArray(c.played)) for (const id of c.played) if (typeof id === "string") runs[id] = 1;
     return { ...c, branch, runs };
   },
+  // v5 -> v6: veterans. Nobody has a record yet, so both lists start empty.
+  5: (c) => ({ ...c, veterans: Array.isArray(c.veterans) ? c.veterans : [], fallen: Array.isArray(c.fallen) ? c.fallen : [] }),
 };
 
 function migrateSteps(src: Raw, from: number): Raw {
@@ -273,6 +281,30 @@ const ENEMIES: EnemyKind[] = ["beetle", "slime", "frog", "wagon", "bomber", "ant
 const SAMPLE_KINDS: SampleKind[] = ["live", "combat", "failure", "record"];
 const ORIGINS: TemplateOrigin[] = ["stock", "trained", "mutant", "fodder"];
 const FAC: FacilityId[] = ["furnace", "cold", "archive", "workshop", "field"];
+
+function fixVets(x: unknown, alive: boolean, k: { n: number }): Veteran[] {
+  if (x === undefined) return [];
+  if (!Array.isArray(x)) { k.n++; return []; }
+  const out: Veteran[] = [];
+  for (const r of x) {
+    if (!isObj(r) || typeof r.id !== "string" || typeof r.title !== "string") { k.n++; continue; }
+    const role = ["sword", "shield", "net", "record"].includes(r.role as string) ? (r.role as Veteran["role"]) : "sword";
+    out.push({
+      id: r.id, title: r.title.slice(0, 24), role,
+      templateId: typeof r.templateId === "string" ? r.templateId : "stock-" + role,
+      templateName: typeof r.templateName === "string" ? r.templateName : "",
+      origin: typeof r.origin === "string" ? r.origin : "",
+      battles: Math.round(num(r.battles, 1, 1, 1e4, k)),
+      kills: Math.round(num(r.kills, 0, 0, 1e6, k)), cracks: Math.round(num(r.cracks, 0, 0, 1e6, k)),
+      caps: Math.round(num(r.caps, 0, 0, 1e6, k)), rear: Math.round(num(r.rear, 0, 0, 1e7, k)),
+      dealt: Math.round(num(r.dealt, 0, 0, 1e9, k)), taken: Math.round(num(r.taken, 0, 0, 1e9, k)),
+      log: Array.isArray(r.log) ? r.log.filter((l): l is string => typeof l === "string").slice(0, 6) : [],
+      alive,
+      fell: typeof r.fell === "string" ? r.fell : undefined,
+    });
+  }
+  return out.slice(0, alive ? MAX_VETERANS : MAX_FALLEN);
+}
 
 function num(x: unknown, def: number, min: number, max: number, k: { n: number }): number {
   if (x === undefined) return def;
@@ -400,6 +432,8 @@ function sanitize(src: Raw, k: { n: number }): Campaign {
     lab: { ...base.lab },
     branch: {},
     runs: {},
+    veterans: fixVets(src.veterans, true, k),
+    fallen: fixVets(src.fallen, false, k),
     archive: [],
   };
   if (src.library !== undefined && !Array.isArray(src.library)) k.n++;
