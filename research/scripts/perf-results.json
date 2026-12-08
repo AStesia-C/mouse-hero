@@ -1,0 +1,253 @@
+{
+ "results": [
+  {
+   "stage": "iron-hill",
+   "req": 100,
+   "mice": 100,
+   "enemies": 14,
+   "fps": 23,
+   "worstFrameMs": 101,
+   "perFrameMs": {
+    "update": 0.4,
+    "simStep": 0.29,
+    "stepsPerFrame": 1.05,
+    "syncUnits": 0.06,
+    "hazards": 0.04,
+    "phaserRender": 0.32,
+    "avgDelta": 34.8
+   }
+  },
+  {
+   "stage": "iron-hill",
+   "req": 250,
+   "mice": 247,
+   "enemies": 14,
+   "fps": 14.4,
+   "worstFrameMs": 139,
+   "perFrameMs": {
+    "update": 2.24,
+    "simStep": 1.83,
+    "stepsPerFrame": 2.09,
+    "syncUnits": 0.24,
+    "hazards": 0.05,
+    "phaserRender": 0.74,
+    "avgDelta": 69.7
+   }
+  },
+  {
+   "stage": "iron-hill",
+   "req": 500,
+   "mice": 496,
+   "enemies": 14,
+   "fps": 25.5,
+   "worstFrameMs": 73,
+   "perFrameMs": {
+    "update": 1.38,
+    "simStep": 1.2,
+    "stepsPerFrame": 1.17,
+    "syncUnits": 0.14,
+    "hazards": 0.03,
+    "phaserRender": 0.68,
+    "avgDelta": 38.9
+   }
+  },
+  {
+   "stage": "iron-hill",
+   "req": 1000,
+   "mice": 999,
+   "enemies": 14,
+   "fps": 21.9,
+   "worstFrameMs": 114,
+   "perFrameMs": {
+    "update": 3.72,
+    "simStep": 3.46,
+    "stepsPerFrame": 1.38,
+    "syncUnits": 0.22,
+    "hazards": 0.04,
+    "phaserRender": 1.49,
+    "avgDelta": 46
+   }
+  },
+  {
+   "stage": "iron-hill",
+   "req": 1500,
+   "mice": 1498,
+   "enemies": 14,
+   "fps": 18.4,
+   "worstFrameMs": 136,
+   "perFrameMs": {
+    "update": 6.5,
+    "simStep": 5.95,
+    "stepsPerFrame": 1.64,
+    "syncUnits": 0.51,
+    "hazards": 0.03,
+    "phaserRender": 2.34,
+    "avgDelta": 54.5
+   }
+  },
+  {
+   "stage": "ant-pass",
+   "req": 500,
+   "mice": 397,
+   "enemies": 96,
+   "fps": 20.8,
+   "worstFrameMs": 106,
+   "perFrameMs": {
+    "update": 2.54,
+    "simStep": 2.24,
+    "stepsPerFrame": 1.46,
+    "syncUnits": 0.24,
+    "hazards": 0.06,
+    "phaserRender": 1.51,
+    "avgDelta": 48.6
+   }
+  }
+ ],
+ "errs": [],
+ "metrics": [
+  {
+   "name": "Timestamp",
+   "value": 919.151424
+  },
+  {
+   "name": "AudioHandlers",
+   "value": 3
+  },
+  {
+   "name": "AudioWorkletProcessors",
+   "value": 0
+  },
+  {
+   "name": "Documents",
+   "value": 1
+  },
+  {
+   "name": "Frames",
+   "value": 1
+  },
+  {
+   "name": "JSEventListeners",
+   "value": 61
+  },
+  {
+   "name": "LayoutObjects",
+   "value": 541
+  },
+  {
+   "name": "MediaKeySessions",
+   "value": 0
+  },
+  {
+   "name": "MediaKeys",
+   "value": 0
+  },
+  {
+   "name": "Nodes",
+   "value": 793
+  },
+  {
+   "name": "Resources",
+   "value": 199
+  },
+  {
+   "name": "ContextLifecycleStateObservers",
+   "value": 10
+  },
+  {
+   "name": "V8PerContextDatas",
+   "value": 2
+  },
+  {
+   "name": "WorkerGlobalScopes",
+   "value": 0
+  },
+  {
+   "name": "UACSSResources",
+   "value": 0
+  },
+  {
+   "name": "RTCPeerConnections",
+   "value": 0
+  },
+  {
+   "name": "ResourceFetchers",
+   "value": 1
+  },
+  {
+   "name": "AdSubframes",
+   "value": 0
+  },
+  {
+   "name": "DetachedScriptStates",
+   "value": 0
+  },
+  {
+   "name": "ArrayBufferContents",
+   "value": 79
+  },
+  {
+   "name": "LayoutCount",
+   "value": 0
+  },
+  {
+   "name": "RecalcStyleCount",
+   "value": 0
+  },
+  {
+   "name": "LayoutDuration",
+   "value": 0
+  },
+  {
+   "name": "RecalcStyleDuration",
+   "value": 0
+  },
+  {
+   "name": "DevToolsCommandDuration",
+   "value": 0.000025
+  },
+  {
+   "name": "ScriptDuration",
+   "value": 0
+  },
+  {
+   "name": "V8CompileDuration",
+   "value": 0
+  },
+  {
+   "name": "TaskDuration",
+   "value": 0.00003
+  },
+  {
+   "name": "TaskOtherDuration",
+   "value": 0.000005
+  },
+  {
+   "name": "ThreadTime",
+   "value": 0.000082
+  },
+  {
+   "name": "ProcessTime",
+   "value": 8.4
+  },
+  {
+   "name": "JSHeapUsedSize",
+   "value": 34878296
+  },
+  {
+   "name": "JSHeapTotalSize",
+   "value": 78434304
+  },
+  {
+   "name": "FirstMeaningfulPaint",
+   "value": 850.916994
+  },
+  {
+   "name": "DomContentLoaded",
+   "value": 848.614102
+  },
+  {
+   "name": "NavigationStart",
+   "value": 848.016748
+  }
+ ]
+}

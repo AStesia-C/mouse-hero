@@ -1,0 +1,40 @@
+// Save robustness check: every broken input must parse to ok/corrupt/future, never throw, never yield NaN.
+import { parseSave, newCampaign, serializeCampaign, SAVE_VERSION } from "../src/app/state";
+
+const good = JSON.parse(serializeCampaign(newCampaign()));
+const cases: [string, unknown][] = [
+  ["empty object", { v: 4, c: {} }],
+  ["flags null", { v: 4, c: { flags: null } }],
+  ["lab null", { v: 4, c: { lab: null } }],
+  ["cleared str", { v: 4, c: { cleared: "abc" } }],
+  ["reports str", { v: 4, c: { reports: "x" } }],
+  ["bestiary arr", { v: 4, c: { bestiary: [] } }],
+  ["guideSeen str", { v: 4, c: { guideSeen: "abc" } }],
+  ["archive [{}]", { v: 4, c: { archive: [{}] } }],
+  ["library [null]", { v: 4, c: { library: [null] } }],
+  ["lastTemplates [null]", { v: 4, c: { lastTemplates: [null] } }],
+  ["library str", { v: 4, c: { library: "abc" } }],
+  ["cheese str", { v: 4, c: { cheese: "abc" } }],
+  ["cheese NaN-ish", { v: 4, c: { cheese: 1e400 } }],
+  ["lab level 9", { v: 4, c: { lab: { furnace: 9, cold: "x" } } }],
+  ["future v99", { v: 99, c: {} }],
+  ["v1 minimal", { v: 1, c: { cheese: 50, flags: { firstBattleDone: true } } }],
+  ["no v bare", { cheese: 10 }],
+  ["array root", [1, 2]],
+  ["good", good],
+];
+let bad = 0;
+for (const [name, val] of cases) {
+  const r = parseSave(JSON.stringify(val));
+  let note: string = r.kind;
+  if (r.kind === "ok") {
+    const c = r.campaign;
+    const nums = [c.cheese, c.biomass, c.serial, ...Object.values(c.lab)];
+    if (nums.some((n) => !Number.isFinite(n))) { bad++; note += " NaN!"; }
+    note += ` from v${r.from} repaired ${r.repaired} cheese ${c.cheese} lib ${c.library.length} lab ${c.lab.furnace}`;
+  }
+  console.log(name.padEnd(22), note);
+}
+const junk = parseSave("{not json");
+console.log("invalid json".padEnd(22), junk.kind);
+console.log(bad ? `FAIL ${bad}` : `all ${cases.length + 1} cases safe (SAVE_VERSION ${SAVE_VERSION})`);

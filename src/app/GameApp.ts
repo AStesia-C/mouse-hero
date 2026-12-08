@@ -35,7 +35,15 @@ import {
   newCampaign,
   openStages,
   saveToSlot,
-  loadCampaign,
+  loadSave,
+  parseSave,
+  rawSave,
+  readBackup,
+  serializeCampaign,
+  saveLocked,
+  unlockSave,
+  SAVE_VERSION,
+  type LoadResult,
   saveCampaign,
   hasSave,
   clearSave,
@@ -91,6 +99,9 @@ import { sfx, loadSettings, saveSettings, type Settings } from "../audio/sfx";
 import type { EnemyKind } from "../sim/types";
 import type { WorkerDone, WorkerError, WorkerProgress, WorkerTrainRequest } from "../workers/trainWorker";
 
+/** QA panels and hooks only with ?debug in the URL. */
+const DEBUG = new URLSearchParams(window.location.search).has("debug");
+
 const TRAIT_WORD: Record<string, string> = {
   armor: "甲壳", speed: "高速", soft: "柔体", toxic: "毒性", mobile: "移动", weakspot: "弱点",
   blast: "爆炸", large: "大型", swarm: "群居", structure: "结构",
@@ -111,7 +122,9 @@ export class GameApp {
   private readonly ui: HTMLElement;
   private readonly game: Phaser.Game;
   private scene: BattleScene | null = null;
-  private campaign: Campaign = loadCampaign() ?? newCampaign();
+  private loadInfo: LoadResult = loadSave();
+  private campaign: Campaign = this.loadInfo.kind === "ok" ? this.loadInfo.campaign : newCampaign();
+  private saveWarnAt = 0;
   private selectedNode = "";
   private screen: Screen = "title";
   private logLines: string[] = [];
@@ -188,7 +201,14 @@ export class GameApp {
     window.addEventListener("keydown", unlock);
     this.mountSettings();
     this.applySettings();
-    if (new URLSearchParams(window.location.search).has("debug")) this.exposeDebug();
+    if (DEBUG) this.exposeDebug();
+    document.addEventListener("visibilitychange", () => this.onVisibility(document.hidden));
+  }
+
+  /** Background tab: freeze the battle and silence audio; pick up where it was on return. */
+  private onVisibility(hidden: boolean): void {
+    if (this.scene) this.scene.hiddenPause = hidden;
+    sfx.setHidden(hidden);
   }
 
   private showTitle(): void {
@@ -222,8 +242,94 @@ export class GameApp {
         row.append(fresh);
       }
       const soft = saved ? null : el("p", { class: "title-soft", text: "第一场几乎会输。那不是故障。" });
-      return el("div", { class: "overlay" }, brand, row, soft);
+      // A protected (unreadable) save must be dealt with before anything can autosave.
+      return el("div", { class: "overlay" }, brand, this.saveAlert(), saveLocked() ? null : row, saveLocked() ? null : soft);
     });
+  }
+
+  /** Title-screen notice for a damaged, newer, or repaired save. Null when all is well. */
+  private saveAlert(): HTMLElement | null {
+    const info = this.loadInfo;
+    if (info.kind === "ok" && info.repaired > 0) {
+      return el("div", { class: "save-alert soft hit" },
+        el("p", { text: `存档里有 ${info.repaired} 处数据不合法，已按默认值修复后读入。` }),
+      );
+    }
+    if (info.kind !== "corrupt" && info.kind !== "future") return null;
+    const head = info.kind === "future"
+      ? `这份存档来自更新的版本（v${info.v}），当前页面是 v${SAVE_VERSION}，读不了。`
+      : `存档读不出来（${info.reason}）。`;
+    const kept = info.backedUp ? "原始内容已原样备份在这台浏览器里，自动存档已暂停，不会覆盖它。" : "备份没写成功（浏览器存储不可用），原存档仍在，自动存档已暂停。";
+    const exp = this.btn("导出原始存档", () => this.downloadText(rawSave() ?? readBackup() ?? "", "mouse-hero-save-raw"), "ghost small");
+    const imp = this.btn("导入存档文件", () => this.importSave(), "ghost small");
+    const fresh = this.btn("新开计划（备份保留）", () => {
+      if (!window.confirm("从新档开始？原存档的备份会留在这台浏览器里，也可以先导出。")) return;
+      unlockSave();
+      clearSave();
+      this.loadInfo = { kind: "empty" };
+      this.campaign = newCampaign();
+      this.deployPicks = [];
+      this.showTitle();
+    }, "small");
+    return el("div", { class: "save-alert hit" },
+      el("b", { text: head }),
+      el("p", { text: kept }),
+      el("div", { class: "row", style: "gap:8px;justify-content:center;flex-wrap:wrap" }, exp, imp, fresh),
+    );
+  }
+
+  private downloadText(text: string, stem: string): void {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const name = `${stem}-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+    const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    const a = el("a", { href: url, download: name }) as HTMLAnchorElement;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  private exportSave(): void {
+    this.downloadText(saveLocked() ? rawSave() ?? "" : serializeCampaign(this.campaign), "mouse-hero-save");
+  }
+
+  private importSave(): void {
+    const input = el("input", { type: "file", accept: ".json,application/json,text/plain" }) as HTMLInputElement;
+    input.addEventListener("change", () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      void f.text().then((text) => {
+        const r = parseSave(text);
+        if (r.kind !== "ok") {
+          window.alert(r.kind === "future" ? `这份存档来自更新的版本（v${r.v}），当前页面读不了。` : `导入失败：${r.kind === "corrupt" ? r.reason : "文件是空的"}`);
+          return;
+        }
+        const c = r.campaign;
+        const msg = `导入这份存档？奶酪 ${fmt(c.cheese)}，已通关 ${c.cleared.length} 个节点。当前进度会被替换（可先导出）。`;
+        if (!window.confirm(msg)) return;
+        unlockSave();
+        this.campaign = c;
+        this.loadInfo = r;
+        this.deployPicks = [];
+        this.persist();
+        document.getElementById("settings-panel")?.classList.add("hidden");
+        this.showTitle();
+      });
+    });
+    input.click();
+  }
+
+  private toast(text: string): void {
+    let t = document.getElementById("toast");
+    if (!t) {
+      t = el("div", { id: "toast", class: "toast", role: "status", "aria-live": "polite" });
+      document.body.append(t);
+    }
+    t.textContent = text;
+    t.classList.add("on");
+    window.clearTimeout(Number(t.dataset.timer ?? 0));
+    t.dataset.timer = String(window.setTimeout(() => t?.classList.remove("on"), 4200));
   }
 
   private showBrief(step: number): void {
@@ -329,11 +435,12 @@ export class GameApp {
         : "拖动平移 · 滚轮缩放 · 1 / 2 / 3 快捷指令";
       hud.append(el("div", { class: "hint", text: hint }));
 
-      const dbg = el("details", { class: "debug hit" },
-        el("summary", { text: "调试面板（默认收起）" }),
-        el("pre", { text: this.debugText(sim) }),
-      );
-      hud.append(dbg);
+      if (DEBUG) {
+        hud.append(el("details", { class: "debug hit" },
+          el("summary", { text: "调试面板" }),
+          el("pre", { text: this.debugText(sim) }),
+        ));
+      }
       if (this.battleBeat >= 2) pulse(hud, "[data-guide='cmd-retreat']");
       else if (this.awaitingNet) pulse(hud, "[data-guide='cmd-netFocus']");
       return hud;
@@ -378,7 +485,7 @@ export class GameApp {
         log.append(d);
       }
     }
-    const dbg = root.querySelector("pre");
+    const dbg = DEBUG ? root.querySelector(".debug[open] pre") : null;
     if (dbg) dbg.textContent = this.debugText(sim);
     const coach = root.querySelector(".coach");
     if (coach && this.coach) coach.textContent = this.coach;
@@ -552,7 +659,7 @@ export class GameApp {
         this.spoilNote ? el("p", { class: "note", text: this.spoilNote }) : null,
         this.compareLine(sim, stage, deploy),
         this.adviceBlock(stage, deploy),
-        el("div", { class: "row" }, this.btn(first ? "回炉，用失败训练它们" : "返回基地", () => {
+        el("div", { class: "row modal-actions" }, this.btn(first ? "回炉，用失败训练它们" : "返回基地", () => {
           if (first) {
             this.baseTab = "furnace";
             this.primeTutorialTrain();
@@ -724,6 +831,12 @@ export class GameApp {
         this.showBase();
       },
       doFuse: () => this.doFuse(),
+      report: () => {
+        const r = this.campaign.lastReport;
+        if (r) this.showReport(r, this.campaign.lastTemplates, this.asCfg());
+      },
+      /** Serialized save text, for round-trip checks. */
+      saveText: () => serializeCampaign(this.campaign),
       forgetTip: (id: string) => {
         this.campaign.guideSeen = (this.campaign.guideSeen ?? []).filter((x) => x !== id);
       },
@@ -734,7 +847,13 @@ export class GameApp {
   }
 
   private persist(): void {
-    saveCampaign(this.campaign);
+    if (saveCampaign(this.campaign)) return;
+    const now = Date.now();
+    if (now - this.saveWarnAt < 30000) return;
+    this.saveWarnAt = now;
+    this.toast(saveLocked()
+      ? "原存档受保护，自动存档暂停中。回标题处理，或在设置里导出。"
+      : "没能存档（浏览器存储不可用或已满）。可以在设置里导出存档。");
   }
 
   private showBase(): void {
@@ -1114,13 +1233,14 @@ export class GameApp {
           ),
         ),
         report.overfitHint ? el("p", { text: report.overfitHint }) : el("span"),
+        el("div", { class: "report-notes" },
+          el("p", { style: "margin:0 0 6px;font-size:13.5px", text: `推荐用途：${report.recommendation}` }),
+          el("p", { class: "risk", style: "margin:0 0 6px", text: `风险备注：${report.riskNote}` }),
+          el("div", { class: "cull" }, el("b", { text: "废弃统计  " }), el("span", { text: report.cull.join("  ·  ") })),
+        ),
       );
-      const foot = el("div", { class: "report-actions" },
-        el("p", { style: "margin:0 0 6px;font-size:13.5px", text: `推荐用途：${report.recommendation}` }),
-        el("p", { class: "risk", style: "margin:0 0 6px", text: `风险备注：${report.riskNote}` }),
-        el("div", { class: "cull", style: "margin:0 0 10px" }, el("b", { text: "废弃统计  " }), el("span", { text: report.cull.join("  ·  ") })),
-        recButtons,
-      );
+      // Only the decision buttons stay pinned; everything else scrolls on short screens.
+      const foot = el("div", { class: "report-actions" }, recButtons);
       const tip = reportDock(this.campaign, this.hintsOn());
       const dock = tip ? bindDock(dockEl(tip), () => {
         markSeen(this.campaign, tip.id);
@@ -1809,6 +1929,10 @@ export class GameApp {
         el("label", {}, fx, el("span", { text: "减少特效（不震屏、少粒子、不飘字）" })),
         el("label", {}, hints, el("span", { text: "流程提示（战场教学、工坊下一步）" })),
         recap,
+        el("div", { class: "row", style: "gap:8px;flex-wrap:wrap" },
+          this.btn("导出存档", () => this.exportSave(), "ghost small"),
+          this.btn("导入存档", () => this.importSave(), "ghost small"),
+        ),
         el("p", { class: "meta", text: "音效全部由浏览器现场合成。设置只存在这台浏览器里。关掉流程提示后，战场上随战况出现的短句还在。" }),
       );
     };
@@ -1822,6 +1946,7 @@ export class GameApp {
   }
 
   private render(fn: () => HTMLElement): void {
+    document.body.dataset.screen = this.screen;
     clear(this.ui);
     this.ui.append(fn());
   }

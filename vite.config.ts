@@ -25,6 +25,15 @@ export default defineConfig({
   },
   build: {
     target: "es2022",
-    sourcemap: true,
+    // Maps are generated for local debugging but never referenced from the bundle;
+    // the deploy workflow deletes them before upload (research/03 §3.1).
+    sourcemap: "hidden",
+    // Phaser almost never changes between deploys; its own chunk stays cached.
+    chunkSizeWarningLimit: 1600,
+    rollupOptions: {
+      output: {
+        manualChunks: (id: string) => (id.includes("node_modules/phaser") ? "phaser" : undefined),
+      },
+    },
   },
 });

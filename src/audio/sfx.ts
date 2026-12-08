@@ -22,6 +22,13 @@ class SfxBank {
     if (this.master && this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume * 0.35, this.ctx.currentTime, 0.02);
   }
 
+  /** Tab hidden: suspend the whole audio graph; resume when visible again. */
+  setHidden(hidden: boolean): void {
+    if (!this.ctx) return;
+    if (hidden && this.ctx.state === "running") void this.ctx.suspend();
+    else if (!hidden && this.ctx.state === "suspended") void this.ctx.resume();
+  }
+
   /** Must be called from a user gesture at least once (browser autoplay rules). */
   unlock(): void {
     if (this.ctx) {

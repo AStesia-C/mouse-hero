@@ -92,6 +92,8 @@ export class BattleScene extends Phaser.Scene {
   private stepDt = 1 / 30;
   /** Player speed setting (1 or 2). */
   timeScale = 1;
+  /** Set while the tab is hidden; the sim must not advance behind the player's back. */
+  hiddenPause = false;
   private lastHits = 0;
   /** Fewer particles, no shake, no floating text. */
   reducedFx = false;
@@ -147,6 +149,7 @@ export class BattleScene extends Phaser.Scene {
       const cam = this.cameras.main;
       const z = Phaser.Math.Clamp(cam.zoom * (dz > 0 ? 0.9 : 1.1), 0.2, 2.2);
       cam.setZoom(z);
+      if (this.sim) this.applyBounds(this.sim);
     });
     this.scale.on("resize", (gameSize: Phaser.Structs.Size) => {
       this.cameras.main.setViewport(0, 0, gameSize.width, gameSize.height);
@@ -204,7 +207,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.mode === "idle") return;
     const sim = this.sim;
     if (!sim) return;
-    if (!this.paused && sim.outcome === "running") {
+    if (!this.paused && !this.hiddenPause && sim.outcome === "running") {
       this.acc += (Math.min(delta, 200) / 1000) * (this.mode === "battle" ? this.timeScale : 1);
       const limit = (this.mode === "preview" ? 8 : 10) * (this.mode === "battle" ? this.timeScale : 1);
       let steps = 0;
@@ -595,7 +598,7 @@ export class BattleScene extends Phaser.Scene {
   private floatText(x: number, y: number, s: string, color: string): void {
     if (this.reducedFx) return;
     const tx = this.temp(
-      this.add.text(x, y, s, { fontFamily: "ZCOOL XiaoWei, serif", fontSize: "16px", color, stroke: "#2a1c14", strokeThickness: 3 })
+      this.add.text(x, y, s, { fontFamily: "\"MH Title\", \"Kaiti SC\", KaiTi, serif", fontSize: "16px", color, stroke: "#2a1c14", strokeThickness: 3 })
         .setOrigin(0.5).setDepth(9.5),
     );
     this.tweens.add({ targets: tx, y: y - 22, alpha: 0, duration: 900, ease: "Quad.Out", onComplete: () => tx.destroy() });
@@ -664,9 +667,7 @@ export class BattleScene extends Phaser.Scene {
     const rng = new Rng(sim.stage.seed ^ 0x51ed);
     const w = sim.width;
     const h = sim.height;
-    this.ground.setPosition(-400, -400);
-    this.ground.setSize(w + 800, h + 800);
-    this.cameras.main.setBounds(-80, -80, w + 160, h + 160);
+    this.applyBounds(sim);
     this.terrainImg?.destroy();
     this.terrainImg = null;
     this.ground.setTint(PALETTE_TINT[sim.stage.palette ?? "earth"] ?? 0xffffff);
@@ -711,6 +712,7 @@ export class BattleScene extends Phaser.Scene {
     const margin = this.mode === "title" ? 0.96 : 0.9;
     const z = Math.min(vw / sim.width, vh / sim.height) * margin;
     cam.setZoom(Math.max(0.15, z));
+    this.applyBounds(sim);
     if (this.mode === "title") {
       cam.centerOn(sim.width * 0.46, sim.height * 0.5);
     } else {
@@ -719,7 +721,27 @@ export class BattleScene extends Phaser.Scene {
     this.exposeHook();
   }
 
+  /**
+   * Camera bounds and ground always cover whatever the camera can see, so a
+   * viewport wider (or taller) than the battlefield never shows a bare strip.
+   */
+  private applyBounds(sim: BattleSim): void {
+    const cam = this.cameras.main;
+    const visW = cam.width / cam.zoom;
+    const visH = cam.height / cam.zoom;
+    const bw = Math.max(sim.width + 160, visW);
+    const bh = Math.max(sim.height + 160, visH);
+    const bx = sim.width / 2 - bw / 2;
+    const by = sim.height / 2 - bh / 2;
+    cam.setBounds(bx, by, bw, bh);
+    const pad = 400;
+    this.ground.setPosition(Math.min(-pad, bx - pad), Math.min(-pad, by - pad));
+    this.ground.setSize(Math.max(sim.width + pad * 2, bw + pad * 2), Math.max(sim.height + pad * 2, bh + pad * 2));
+  }
+
   private exposeHook(): void {
+    // QA hooks only in dev builds or with ?debug; production players never see them.
+    if (!import.meta.env.DEV && !new URLSearchParams(window.location.search).has("debug")) return;
     const w = window as Window & { __mh?: Record<string, unknown> };
     w.__mh = {
       time: () => this.sim?.time ?? 0,

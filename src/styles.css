@@ -1,5 +1,12 @@
 /* 鼠鼠勇者 — laboratory / workshop chrome, not a SaaS dashboard. */
 
+/* Self-hosted subset of ZCOOL XiaoWei (SIL OFL, see public/fonts/). Swap: text shows at once in the fallback. */
+@font-face {
+  font-family: "MH Title";
+  src: url("/fonts/zcool-xiaowei-subset.woff2") format("woff2");
+  font-display: swap;
+}
+
 :root {
   --ink: #2a1c14;
   --ink-soft: #5a4332;
@@ -20,8 +27,9 @@
   --steel: #5b7fa6;
   --line: rgba(196, 163, 90, 0.45);
   --shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
-  --font-title: "ZCOOL XiaoWei", "Songti SC", serif;
-  --font-body: "Noto Sans SC", "PingFang SC", sans-serif;
+  /* System stacks only: no blocking web-font request (Google Fonts is unreachable for many players). */
+  --font-title: "MH Title", "Kaiti SC", "STKaiti", "KaiTi", "BiauKai", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  --font-body: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; }
@@ -163,11 +171,11 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
   align-items: flex-start;
   gap: 12px;
 }
+/* Solid panels: a live blur over the WebGL canvas halves frame rate on phones (research/03 §2.3). */
 .pill, .cmd-bar, .log, .debug, .coach {
-  background: rgba(26, 20, 16, 0.72);
+  background: rgba(26, 20, 16, 0.88);
   border: 1px solid var(--line);
   color: var(--paper);
-  backdrop-filter: blur(6px);
   border-radius: 14px;
   box-shadow: 0 8px 24px rgba(0,0,0,0.28);
 }
@@ -273,7 +281,12 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
   animation: fadein 0.35s ease;
 }
 
-.modal { width: min(720px, 100%); padding: 28px 30px; max-height: calc(100% - 24px); overflow: auto; }
+.modal { width: min(720px, 100%); padding: 28px 30px; max-height: calc(100% - 24px); overflow: auto; overscroll-behavior: contain; }
+/* Decision row stays reachable however short the screen is. */
+.modal-actions {
+  position: sticky; bottom: -28px; margin: 12px -30px -28px; padding: 12px 30px 16px;
+  background: linear-gradient(180deg, rgba(243,230,200,0), var(--paper) 30%);
+}
 .modal h2 { margin: 0 0 0.4rem; font-size: 32px; }
 .modal .lead { color: var(--ink-soft); margin-bottom: 1rem; }
 
@@ -393,8 +406,12 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
   padding: 16px 20px 14px;
   overflow: hidden;
 }
-.report-body { overflow: hidden; flex: 0 1 auto; min-height: 0; }
-.report-actions { padding-top: 10px; border-top: 1px solid rgba(42,28,20,0.12); margin-top: 8px; flex-shrink: 0; }
+.report-body { overflow-y: auto; flex: 1 1 auto; min-height: 0; overscroll-behavior: contain; padding-right: 4px;
+  /* Fade at the bottom edge hints that more is below. */
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(180deg, #000 calc(100% - 18px), transparent); }
+.report-notes { margin: 10px 0 14px; }
+.report-actions { padding-top: 10px; border-top: 1px solid rgba(42,28,20,0.12); margin-top: 6px; flex-shrink: 0; }
 .report-sheet header h2 { margin: 0; font-size: 26px; }
 .report-kicker { font-size: 11px; letter-spacing: 0.08em; color: var(--brass-dark); }
 .report-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 10px; margin-top: 8px; }
@@ -627,6 +644,9 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
   background: var(--paper); color: var(--ink); box-shadow: var(--shadow); font-size: 13.5px;
 }
 .settings-panel.hidden { display: none; }
+/* On sheets with a pinned action row the corner button would cover it: move it up. */
+body[data-screen="report"] .settings-btn, body[data-screen="debrief"] .settings-btn { top: 12px; right: 12px; left: auto; bottom: auto; }
+body[data-screen="report"] .settings-panel, body[data-screen="debrief"] .settings-panel { top: 50px; right: 12px; left: auto; bottom: auto; }
 .settings-panel label { display: flex; align-items: center; gap: 8px; }
 .settings-panel label > span:first-child { min-width: 58px; }
 .settings-panel input[type="range"] { flex: 1; accent-color: var(--brass-dark); }
@@ -744,3 +764,42 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
 @media (prefers-reduced-motion: reduce) {
   .guide-pulse { animation: none; }
 }
+
+/* ---------- Short / landscape screens ---------- */
+@media (max-height: 620px) {
+  .shade { padding: 8px; }
+  .report-sheet { max-height: calc(100vh - 16px); padding: 10px 14px 10px; }
+  .report-sheet header h2 { font-size: 20px; }
+  .modal { padding: 16px 18px; max-height: calc(100% - 8px); }
+  .modal h2 { font-size: 24px; }
+  .modal-actions { bottom: -16px; margin: 10px -18px -16px; padding: 10px 18px 12px; }
+  .stat-grid { margin: 8px 0 10px; }
+}
+
+/* ---------- Save notices, toast, crash page ---------- */
+.save-alert {
+  max-width: 560px; margin: 0 auto 16px; padding: 12px 16px; border-radius: 12px; text-align: center;
+  background: rgba(196, 90, 58, 0.16); border: 1px solid rgba(196, 90, 58, 0.55); color: var(--paper);
+  pointer-events: auto;
+}
+.save-alert .btn.ghost { color: var(--paper); border-color: rgba(243, 230, 200, 0.45); }
+.save-alert.soft { background: rgba(240, 192, 64, 0.1); border-color: var(--line); font-size: 13px; }
+.save-alert p { margin: 6px 0 10px; font-size: 14px; line-height: 1.6; }
+.toast {
+  position: fixed; left: 50%; top: 14px; transform: translate(-50%, -140%); z-index: 60;
+  max-width: min(520px, calc(100vw - 24px)); padding: 10px 14px; border-radius: 10px;
+  background: rgba(26, 20, 16, 0.94); border: 1px solid var(--line); color: var(--paper); font-size: 14px;
+  transition: transform 0.25s ease; pointer-events: none;
+}
+.toast.on { transform: translate(-50%, 0); }
+.crash {
+  position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+  background: rgba(10, 7, 5, 0.86); padding: 16px; overflow: auto;
+}
+.crash .card {
+  width: min(560px, 100%); padding: 22px 24px; border-radius: 16px; background: var(--paper); color: var(--ink);
+  box-shadow: var(--shadow); font-family: var(--font-body);
+}
+.crash h2 { margin: 0 0 8px; font-family: var(--font-title); font-weight: 400; }
+.crash pre { max-height: 140px; overflow: auto; font-size: 12px; background: rgba(42,28,20,0.08); padding: 8px; border-radius: 8px; white-space: pre-wrap; }
+.crash .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }

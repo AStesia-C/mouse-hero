@@ -1,5 +1,5 @@
 import type { ReportCard } from "../sim/report";
-import type { SampleStack, Template } from "../sim/types";
+import type { EnemyKind, MouseRole, SampleKind, SampleStack, Template, TemplateOrigin } from "../sim/types";
 import { absorb } from "../sim/samples";
 import { allStock, cloneTemplate } from "../sim/templates";
 import { normalizeTraits, normalizeWeights } from "../sim/traits";
@@ -98,18 +98,38 @@ export function recordResult(c: Campaign, stageId: string, victory: boolean): { 
   return reward;
 }
 
-function fixTemplate(t: Template): Template {
-  return { ...t, adapt: normalizeTraits(t.adapt), weights: normalizeWeights(t.weights), mutations: refreshMutations(t.mutations), lineage: t.lineage ?? [], trainedOn: t.trainedOn ?? [] };
+// ------------------------------------------------------------- save / load
+
+export const SAVE_BAK_KEY = "mouse-hero-save.bak";
+
+export type LoadResult =
+  | { kind: "empty" }
+  | { kind: "ok"; campaign: Campaign; from: number; repaired: number }
+  | { kind: "corrupt"; reason: string; backedUp: boolean }
+  | { kind: "future"; v: number; backedUp: boolean };
+
+/** While a broken or newer save sits in storage, autosave must not overwrite it. */
+let writeLock = false;
+export function saveLocked(): boolean {
+  return writeLock;
+}
+export function unlockSave(): void {
+  writeLock = false;
 }
 
 export function saveCampaign(c: Campaign): boolean {
+  if (writeLock) return false;
   try {
-    const slim: Campaign = { ...c, lastTemplates: c.lastTemplates.slice(0, 24), reports: c.reports.slice(-16) };
-    localStorage.setItem(SAVE_KEY, JSON.stringify({ v: SAVE_VERSION, at: Date.now(), c: slim }));
+    localStorage.setItem(SAVE_KEY, serializeCampaign(c));
     return true;
   } catch {
     return false;
   }
+}
+
+export function serializeCampaign(c: Campaign): string {
+  const slim: Campaign = { ...c, lastTemplates: c.lastTemplates.slice(0, 24), reports: c.reports.slice(-16) };
+  return JSON.stringify({ v: SAVE_VERSION, at: Date.now(), c: slim });
 }
 
 export function hasSave(): boolean {
@@ -126,48 +146,255 @@ export function clearSave(): void {
   } catch {
     /* ignore */
   }
+  writeLock = false;
 }
 
-/** Load and migrate. Any broken field falls back to a fresh default instead of crashing. */
+function backup(raw: string): boolean {
+  try {
+    localStorage.setItem(SAVE_BAK_KEY, raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readBackup(): string | null {
+  try {
+    return localStorage.getItem(SAVE_BAK_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Raw stored string, for export even when it does not parse. */
+export function rawSave(): string | null {
+  try {
+    return localStorage.getItem(SAVE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Parse a stored or imported string. Never throws. */
+export function parseSave(raw: string): LoadResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { kind: "corrupt", reason: "不是有效的存档文本", backedUp: false };
+  }
+  if (!isObj(parsed)) return { kind: "corrupt", reason: "存档结构缺失", backedUp: false };
+  const v = typeof parsed.v === "number" && Number.isFinite(parsed.v) ? Math.floor(parsed.v) : 1;
+  if (v > SAVE_VERSION) return { kind: "future", v, backedUp: false };
+  const body = isObj(parsed.c) ? parsed.c : "cheese" in parsed ? parsed : null;
+  if (!body) return { kind: "corrupt", reason: "存档里没有计划数据", backedUp: false };
+  try {
+    const counter = { n: 0 };
+    const stepped = migrateSteps(body, v);
+    const campaign = sanitize(stepped, counter);
+    return { kind: "ok", campaign, from: v, repaired: counter.n };
+  } catch (e) {
+    return { kind: "corrupt", reason: e instanceof Error ? e.message : String(e), backedUp: false };
+  }
+}
+
+/**
+ * Load from storage. A broken or newer save is copied to the backup key and
+ * autosave is locked so the original is never silently replaced.
+ */
+export function loadSave(): LoadResult {
+  const raw = rawSave();
+  if (!raw) return { kind: "empty" };
+  const r = parseSave(raw);
+  if (r.kind === "corrupt" || r.kind === "future") {
+    writeLock = true;
+    return { ...r, backedUp: backup(raw) };
+  }
+  return r;
+}
+
 export function loadCampaign(): Campaign | null {
-  let raw: string | null = null;
-  try {
-    raw = localStorage.getItem(SAVE_KEY);
-  } catch {
-    return null;
-  }
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as { v?: number; c?: Partial<Campaign> };
-    return migrate(parsed.c ?? {});
-  } catch {
-    return null;
-  }
+  const r = loadSave();
+  return r.kind === "ok" ? r.campaign : null;
 }
 
+/** Kept for scripts and old callers: full migration of a bare campaign object. */
 export function migrate(src: Partial<Campaign>): Campaign {
+  return sanitize(migrateSteps(src as Record<string, unknown>, 1), { n: 0 });
+}
+
+type Raw = Record<string, unknown>;
+
+function isObj(x: unknown): x is Raw {
+  return typeof x === "object" && x !== null && !Array.isArray(x);
+}
+
+/**
+ * Stepwise structure changes, one function per version bump. Each step only
+ * renames/adds fields; value checking happens once in sanitize().
+ */
+const STEPS: Record<number, (c: Raw) => Raw> = {
+  // v1 -> v2: facilities and bestiary arrived.
+  1: (c) => ({ ...c, lab: isObj(c.lab) ? c.lab : {}, bestiary: isObj(c.bestiary) ? c.bestiary : {} }),
+  // v2 -> v3: played / rewarded tracking and sortie count.
+  2: (c) => ({ ...c, played: Array.isArray(c.played) ? c.played : [], rewarded: Array.isArray(c.rewarded) ? c.rewarded : [], sorties: c.sorties ?? 0 }),
+  // v3 -> v4: guide tips. Seeded from progress so veterans skip the first-loop tips.
+  3: (c) => ({ ...c, guideSeen: Array.isArray(c.guideSeen) ? c.guideSeen : [] }),
+};
+
+function migrateSteps(src: Raw, from: number): Raw {
+  let c: Raw = { ...src };
+  for (let v = Math.max(1, from); v < SAVE_VERSION; v++) {
+    const step = STEPS[v];
+    if (step) c = step(c);
+  }
+  return c;
+}
+
+const ROLES: MouseRole[] = ["sword", "shield", "net", "record"];
+const ENEMIES: EnemyKind[] = ["beetle", "slime", "frog", "wagon", "bomber", "ant", "crab", "tower", "queen"];
+const SAMPLE_KINDS: SampleKind[] = ["live", "combat", "failure", "record"];
+const ORIGINS: TemplateOrigin[] = ["stock", "trained", "mutant", "fodder"];
+const FAC: FacilityId[] = ["furnace", "cold", "archive", "workshop", "field"];
+
+function num(x: unknown, def: number, min: number, max: number, k: { n: number }): number {
+  if (x === undefined) return def;
+  const v = typeof x === "number" ? x : typeof x === "string" && x.trim() !== "" ? Number(x) : NaN;
+  if (!Number.isFinite(v)) {
+    k.n++;
+    return def;
+  }
+  const out = Math.max(min, Math.min(max, v));
+  if (out !== v) k.n++;
+  return out;
+}
+
+function strList(x: unknown, k: { n: number }): string[] {
+  if (x === undefined) return [];
+  if (!Array.isArray(x)) {
+    k.n++;
+    return [];
+  }
+  const out = x.filter((s): s is string => typeof s === "string");
+  if (out.length !== x.length) k.n++;
+  return [...new Set(out)];
+}
+
+function numRecord<T extends object>(x: unknown, base: T, k: { n: number }): T {
+  const out = { ...base } as Record<string, number>;
+  if (!isObj(x)) return out as T;
+  for (const key of Object.keys(out)) {
+    if (key in x) out[key] = num(x[key], out[key]!, -1e6, 1e6, k);
+  }
+  return out as T;
+}
+
+function fixTemplate(t: unknown, k: { n: number }): Template | null {
+  if (!isObj(t) || typeof t.id !== "string" || !t.id) {
+    if (t !== null) k.n++;
+    return null;
+  }
+  const role = ROLES.includes(t.role as MouseRole) ? (t.role as MouseRole) : "sword";
+  if (role !== t.role) k.n++;
+  const origin = ORIGINS.includes(t.origin as TemplateOrigin) ? (t.origin as TemplateOrigin) : "trained";
+  const tpl = { ...t } as unknown as Template;
+  return {
+    ...tpl,
+    name: typeof t.name === "string" && t.name ? t.name : t.id,
+    role,
+    origin,
+    generation: Math.round(num(t.generation, 1, 0, 999, k)),
+    adapt: numRecord(t.adapt, normalizeTraits(undefined), k),
+    weights: normalizeWeights(numRecord(t.weights, normalizeWeights(undefined), k)),
+    mutations: refreshMutations(Array.isArray(t.mutations) ? t.mutations.filter(isObj) as unknown as Template["mutations"] : []),
+    lineage: strList(t.lineage, k),
+    trainedOn: strList(t.trainedOn, k).filter((e): e is EnemyKind => ENEMIES.includes(e as EnemyKind)),
+    fresh: t.fresh === undefined ? undefined : strList(t.fresh, k),
+  };
+}
+
+function fixStack(s: unknown, k: { n: number }): SampleStack | null {
+  if (!isObj(s) || !ENEMIES.includes(s.enemy as EnemyKind) || !SAMPLE_KINDS.includes(s.kind as SampleKind)) {
+    k.n++;
+    return null;
+  }
+  const count = Math.round(num(s.count, 0, 0, 1e6, k));
+  if (count <= 0) return null;
+  return {
+    ...(s as unknown as SampleStack),
+    id: typeof s.id === "string" ? s.id : `${s.enemy}-${s.kind}`,
+    label: typeof s.label === "string" ? s.label : String(s.enemy),
+    count,
+    quality: num(s.quality, 0.5, 0, 1, k),
+    traits: numRecord(s.traits, normalizeTraits(undefined), k),
+  };
+}
+
+function fixBestiary(x: unknown, k: { n: number }): Record<string, BestiaryEntry> {
+  const out: Record<string, BestiaryEntry> = {};
+  if (!isObj(x)) return out;
+  for (const [key, e] of Object.entries(x)) {
+    if (!ENEMIES.includes(key as EnemyKind) || !isObj(e)) {
+      k.n++;
+      continue;
+    }
+    out[key] = {
+      seen: Math.round(num(e.seen, 0, 0, 1e9, k)),
+      killed: Math.round(num(e.killed, 0, 0, 1e9, k)),
+      captured: Math.round(num(e.captured, 0, 0, 1e9, k)),
+      rareSeen: Math.round(num(e.rareSeen, 0, 0, 1e9, k)),
+      rareCaptured: Math.round(num(e.rareCaptured, 0, 0, 1e9, k)),
+      firstStage: typeof e.firstStage === "string" ? e.firstStage : undefined,
+      firstCaptureStage: typeof e.firstCaptureStage === "string" ? e.firstCaptureStage : undefined,
+    };
+  }
+  return out;
+}
+
+function isReport(r: unknown): r is ReportCard {
+  return isObj(r) && typeof r.batchId === "string" && isObj(r.best) && Array.isArray(r.mutants);
+}
+
+/** Type- and range-check every field. Bad pieces fall back to defaults; counts how many were fixed. */
+function sanitize(src: Raw, k: { n: number }): Campaign {
   const base = newCampaign();
-  const c: Campaign = { ...base, ...src, flags: { ...base.flags, ...(src.flags ?? {}) } } as Campaign;
-  c.library = (src.library ?? []).map((s) => ({ ...s, traits: normalizeTraits(s.traits) }));
-  c.lab = { ...base.lab, ...(src.lab ?? {}) };
-  c.bestiary = src.bestiary ?? {};
-  c.sorties = src.sorties ?? 0;
-  const arch = (src.archive ?? []).map((t) => (t ? fixTemplate(t) : null));
+  const flagsIn = isObj(src.flags) ? src.flags : {};
+  const c: Campaign = {
+    ...base,
+    cheese: Math.round(num(src.cheese, base.cheese, 0, 1e7, k)),
+    biomass: Math.round(num(src.biomass, base.biomass, 0, 1e7, k)),
+    serial: Math.round(num(src.serial, base.serial, 0, 1e9, k)),
+    sorties: Math.round(num(src.sorties, 0, 0, 1e9, k)),
+    flags: {
+      firstBattleDone: flagsIn.firstBattleDone === true,
+      firstTrainDone: flagsIn.firstTrainDone === true,
+      rematchDone: flagsIn.rematchDone === true,
+    },
+    library: Array.isArray(src.library) ? src.library.map((s) => fixStack(s, k)).filter((s): s is SampleStack => !!s) : [],
+    lastTemplates: Array.isArray(src.lastTemplates) ? src.lastTemplates.map((t) => fixTemplate(t, k)).filter((t): t is Template => !!t) : [],
+    reports: Array.isArray(src.reports) ? src.reports.filter(isReport) : [],
+    lastReport: isReport(src.lastReport) ? src.lastReport : null,
+    guideSeen: strList(src.guideSeen, k),
+    cleared: strList(src.cleared, k),
+    played: strList(src.played, k),
+    rewarded: strList(src.rewarded, k),
+    unlocked: [],
+    bestiary: fixBestiary(src.bestiary, k),
+    lab: { ...base.lab },
+    archive: [],
+  };
+  if (src.library !== undefined && !Array.isArray(src.library)) k.n++;
+  const labIn = isObj(src.lab) ? src.lab : {};
+  for (const f of FAC) c.lab[f] = Math.round(num(labIn[f], 1, 1, 3, k));
+  const arch = Array.isArray(src.archive) ? src.archive.map((t) => fixTemplate(t, k)) : [];
   const size = Math.max(archiveSize(c), arch.length);
   c.archive = Array.from({ length: size }, (_, i) => arch[i] ?? null);
-  c.lastTemplates = (src.lastTemplates ?? []).map(fixTemplate);
-  c.reports = src.reports ?? [];
-  c.lastReport = src.lastReport ?? null;
-  c.cleared = src.cleared ?? [];
-  c.played = src.played ?? [];
-  c.rewarded = src.rewarded ?? [];
   if (c.flags.rematchDone && !c.cleared.includes("iron-hill-rematch")) c.cleared.push("iron-hill-rematch");
   if (c.flags.firstBattleDone && !c.played.includes("iron-hill")) c.played.push("iron-hill");
   c.guideSeen = seedGuideSeen(c);
   refreshUnlocks(c);
   return c;
 }
-
 
 /** Fill guideSeen for a migrated save. Veterans are not pulled back into the first-loop tips. */
 function seedGuideSeen(c: Campaign): string[] {

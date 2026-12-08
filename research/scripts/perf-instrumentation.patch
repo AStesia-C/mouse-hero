@@ -1,0 +1,77 @@
+--- mouse-hero/src/app/GameApp.ts	2026-12-08 17:09:54.717390111 +0800
++++ mh-audit/src/app/GameApp.ts	2026-12-08 17:23:21.605171143 +0800
+@@ -251,7 +251,7 @@
+     this.seenMinor.clear();
+     this.awaitingNet = false;
+     const seed = stage.seed + (this.campaign.flags.firstBattleDone ? 3 : 0);
+-    const sim = new BattleSim({ stage, deploy, seed, maxMice: Math.max(512, maxMice(this.campaign)) });
++    const sim = new BattleSim({ stage, deploy, seed, maxMice: (window as any).__mhN ?? Math.max(512, maxMice(this.campaign)) });
+     this.lastSim = sim;
+     this.spoilNote = "";
+     if (!stage.tutorialLoss && !stage.id.startsWith("preview")) {
+@@ -660,7 +660,7 @@
+       },
+       stage: (id: string, field?: string) => {
+         const sw = debugSword(field);
+-        const total = getStage(id).suggestedTotal;
++        const total = (window as any).__mhN ?? getStage(id).suggestedTotal;
+         const deploy: DeployGroup[] = [
+           { template: sw, count: Math.round(total * 0.65) },
+           { template: stockTemplate("shield"), count: Math.round(total * 0.18) },
+--- mouse-hero/src/view/BattleScene.ts	2026-12-08 17:10:07.339186658 +0800
++++ mh-audit/src/view/BattleScene.ts	2026-12-08 17:27:20.749843351 +0800
+@@ -154,6 +154,8 @@
+     });
+     this.hooks.onReady?.();
+     this.exposeHook();
++    this.game.events.on("prerender", () => { (window as any).__perf ??= {}; (window as any).__perf._pre = performance.now(); });
++    this.game.events.on("postrender", () => { const P = (window as any).__perf; if (P && P._pre) { P.render = (P.render ?? 0) + performance.now() - P._pre; P.frames = (P.frames ?? 0) + 1; } });
+   }
+ 
+   play(sim: BattleSim, mode: ViewMode, hooks: BattleViewHooks = {}): void {
+@@ -201,6 +203,13 @@
+   }
+ 
+   update(_time: number, delta: number): void {
++    const P = ((window as any).__perf ??= { sim: 0, sync: 0, haz: 0, n: 0, steps: 0, delta: 0, pre: 0, render: 0, postT: 0 });
++    const t0 = performance.now();
++    this.updateInner(_time, delta, P);
++    P.updTotal = (P.updTotal ?? 0) + performance.now() - t0;
++    P.n++; P.delta += delta;
++  }
++  private updateInner(_time: number, delta: number, P: any): void {
+     if (this.mode === "idle") return;
+     const sim = this.sim;
+     if (!sim) return;
+@@ -209,7 +218,9 @@
+       const limit = (this.mode === "preview" ? 8 : 10) * (this.mode === "battle" ? this.timeScale : 1);
+       let steps = 0;
+       while (this.acc >= this.stepDt && steps < limit) {
++        const ts = performance.now();
+         sim.step(this.stepDt);
++        P.sim += performance.now() - ts; P.steps++;
+         this.acc -= this.stepDt;
+         steps++;
+         const evs = sim.drainEvents();
+@@ -225,8 +236,12 @@
+       this.lastHits = hits;
+       if (fresh > 0) sfx.play("bite", { gap: 0.07, gain: Math.min(1, 0.35 + fresh * 0.05) });
+     } else this.lastHits = sim.stats.frontHits + sim.stats.rearHits;
++    const tsy = performance.now();
+     this.syncUnits(delta);
++    P.sync += performance.now() - tsy;
++    const tha = performance.now();
+     this.drawHazards();
++    P.haz += performance.now() - tha;
+     if (!this.ended && sim.outcome !== "running") {
+       this.ended = true;
+       if (this.mode === "battle") sfx.play(sim.outcome === "victory" ? "victory" : "defeat", { gap: 1 });
+@@ -733,7 +748,7 @@
+         scaleH: this.scale.height,
+         camW: this.cameras.main.width,
+         camH: this.cameras.main.height,
+-        zoom: Number(this.cameras.main.zoom.toFixed(3)),
++        zoom: Number(this.cameras.main.zoom.toFixed(3)), sx: Math.round(this.cameras.main.scrollX), sy: Math.round(this.cameras.main.scrollY),
+         worldW: this.sim?.width ?? 0,
+         worldH: this.sim?.height ?? 0,
+         visibleW: this.cameras.main.width / this.cameras.main.zoom,
