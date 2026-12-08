@@ -881,3 +881,35 @@ body[data-screen="report"] .settings-panel, body[data-screen="debrief"] .setting
 .roster .vet { padding: 8px 10px; margin: 6px 0; border-radius: 10px; background: rgba(255, 250, 238, 0.7); border: 1px solid rgba(120, 90, 50, 0.2); }
 .roster .vet.fallen { opacity: 0.72; filter: grayscale(0.6); }
 .roster .vet ul { margin: 4px 0 0 18px; padding: 0; font-size: 13px; color: #6b5640; }
+
+/* ---------- Batch E: phones ---------- */
+.log-mini, .rotate-tip { display: none; }
+.hud-top { top: max(14px, env(safe-area-inset-top)); left: max(16px, env(safe-area-inset-left)); right: max(16px, env(safe-area-inset-right)); }
+.cmd-bar { bottom: max(18px, env(safe-area-inset-bottom)); }
+.settings-btn { left: max(12px, env(safe-area-inset-left)); bottom: max(12px, env(safe-area-inset-bottom)); }
+#game-root canvas { touch-action: none; }
+@media (pointer: coarse) {
+  .settings-btn { min-height: 44px; min-width: 56px; font-size: 14px; }
+  .deploy-pick .post { min-height: 40px; padding: 6px 12px; font-size: 13px; }
+}
+@media (max-width: 860px), (max-height: 500px) {
+  .hud-top { gap: 6px; top: max(6px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); }
+  .pill { min-width: 0; padding: 5px 9px; border-radius: 10px; }
+  .pill .k { font-size: 10px; letter-spacing: 0.06em; }
+  .pill .v { font-size: 13px; margin-top: 1px; line-height: 1.3; }
+  .pill .sub { font-size: 11px; }
+  .pill .bar { margin-top: 3px; height: 5px; }
+  .hud .debug { display: none; }
+  .cmd-bar { left: max(78px, calc(env(safe-area-inset-left) + 70px)); right: max(8px, env(safe-area-inset-right)); bottom: max(6px, env(safe-area-inset-bottom)); transform: none; flex-wrap: nowrap; gap: 6px; padding: 5px; border-radius: 12px; }
+  .cmd { flex: 1 1 0; min-width: 0; min-height: 48px; padding: 6px 8px; text-align: center; }
+  .cmd .n.d { display: none; }
+  .cmd .n { font-size: 10px; }
+  .cmd .t { font-size: 14px; margin-top: 0; white-space: nowrap; }
+  .settings-btn { bottom: max(8px, env(safe-area-inset-bottom)); }
+  .log-mini { display: block; position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(max(6px, env(safe-area-inset-bottom)) + 68px); max-width: calc(100% - 24px); padding: 4px 10px; border-radius: 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--paper); background: rgba(26, 20, 16, 0.72); pointer-events: none; }
+  .boss-bar { bottom: calc(max(6px, env(safe-area-inset-bottom)) + 96px); }
+  .hud .coach { font-size: 12.5px; padding: 6px 10px; }
+}
+@media (orientation: portrait) and (max-width: 600px) {
+  .rotate-tip { display: block; position: absolute; left: 50%; transform: translateX(-50%); top: 96px; padding: 3px 10px; border-radius: 999px; font-size: 12px; color: var(--paper-2); background: rgba(26, 20, 16, 0.6); pointer-events: none; }
+}

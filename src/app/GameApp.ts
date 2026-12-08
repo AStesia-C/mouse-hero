@@ -490,6 +490,11 @@ export class GameApp {
           log.append(el("div", { class: i < this.logLines.slice(-5).length - 1 ? "dim" : "", text: line }));
         }
         hud.append(log);
+        // Phones: the full log is hidden, keep only the newest line above the commands.
+        hud.append(el("div", { class: "log-mini", text: this.logLines[this.logLines.length - 1]! }));
+      }
+      if (window.matchMedia("(orientation: portrait) and (max-width: 600px)").matches) {
+        hud.append(el("div", { class: "rotate-tip", text: "横过来看得更清楚" }));
       }
 
       const cmds = el("div", { class: "cmd-bar hit" });
@@ -498,9 +503,9 @@ export class GameApp {
       cmds.append(this.cmdBtn("3", "提前收兵", "撤离并保住已有样本", "retreat", sim, stage));
       hud.append(cmds);
 
-      const hint = stage.tutorialLoss && this.hintsOn() && this.settings.speed === 1
-        ? "左下角可调 2× 速度 · 拖动平移 · 滚轮缩放 · 1 / 2 / 3 快捷指令"
-        : "拖动平移 · 滚轮缩放 · 1 / 2 / 3 快捷指令";
+      const touch = window.matchMedia("(pointer: coarse)").matches;
+      const nav = touch ? "拖动平移 · 双指缩放 · 双击复位" : "拖动平移 · 滚轮缩放 · 双击复位 · 1 / 2 / 3 快捷指令";
+      const hint = stage.tutorialLoss && this.hintsOn() && this.settings.speed === 1 ? `左下角可调 2× 速度 · ${nav}` : nav;
       hud.append(el("div", { class: "hint", text: hint }));
 
       if (DEBUG) {
@@ -598,8 +603,9 @@ export class GameApp {
     btn.append(
       el("div", { class: "n", text: `指令 ${hot}` }),
       el("div", { class: "t", text: title }),
-      el("div", { class: "n", text: desc }),
+      el("div", { class: "n d", text: desc }),
     );
+    btn.title = desc;
     const ok = sim.canCommand(kind);
     btn.disabled = !ok && kind !== "netFocus";
     if (!ok && kind !== "netFocus") btn.disabled = true;

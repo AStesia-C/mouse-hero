@@ -154,21 +154,44 @@ export class BattleScene extends Phaser.Scene {
     this.fx = this.add.graphics().setDepth(8.5);
     this.cameras.main.setBackgroundColor("#1a1410");
     this.cameras.main.setBounds(0, 0, w, h);
+    // Two touch points for pinch zoom.
+    this.input.addPointer(1);
     this.input.on("pointerdown", (p: Phaser.Input.Pointer) => {
       if (p.rightButtonDown() || this.awaitingNet) return;
+      if (this.pinchActive()) {
+        this.startPinch();
+        return;
+      }
       this.camDragging = true;
       this.lastPointerX = p.x;
       this.lastPointerY = p.y;
+      this.downAt = { x: p.x, y: p.y, t: this.time.now };
     });
     this.input.on("pointerup", (p: Phaser.Input.Pointer) => {
       if (this.awaitingNet && p.leftButtonReleased()) {
         const wp = this.cameras.main.getWorldPoint(p.x, p.y);
         this.hooks.onWorldClick?.(wp.x, wp.y);
         this.awaitingNet = false;
+      } else if (this.pinch) {
+        // Lifting one finger ends the pinch; the other finger does not start a drag jump.
+        this.pinch = null;
+        this.lastPointerX = this.input.activePointer.x;
+        this.lastPointerY = this.input.activePointer.y;
+      } else if (this.downAt && Math.hypot(p.x - this.downAt.x, p.y - this.downAt.y) < 12 && this.time.now - this.downAt.t < 260) {
+        // Double tap / double click: hand the framing back to the automatic camera.
+        if (this.time.now - this.lastTapAt < 330 && this.sim && this.mode === "battle") {
+          this.userFramed = false;
+          this.fitBattlefield(this.sim);
+          this.lastTapAt = 0;
+        } else this.lastTapAt = this.time.now;
       }
       this.camDragging = false;
     });
     this.input.on("pointermove", (p: Phaser.Input.Pointer) => {
+      if (this.pinch && this.pinchActive()) {
+        this.movePinch();
+        return;
+      }
       if (!this.camDragging || this.awaitingNet) return;
       this.userFramed = true;
       const cam = this.cameras.main;
@@ -177,12 +200,10 @@ export class BattleScene extends Phaser.Scene {
       this.lastPointerX = p.x;
       this.lastPointerY = p.y;
     });
-    this.input.on("wheel", (_p: Phaser.Input.Pointer, _dx: number, _dy: number, dz: number) => {
+    this.input.on("wheel", (p: Phaser.Input.Pointer, _dx: number, _dy: number, dz: number) => {
       this.userFramed = true;
       const cam = this.cameras.main;
-      const z = Phaser.Math.Clamp(cam.zoom * (dz > 0 ? 0.9 : 1.1), 0.2, 2.2);
-      cam.setZoom(z);
-      if (this.sim) this.applyBounds(this.sim);
+      this.zoomAt(p.x, p.y, cam.zoom * (dz > 0 ? 0.9 : 1.1));
     });
     this.scale.on("resize", (gameSize: Phaser.Structs.Size) => {
       this.cameras.main.setViewport(0, 0, gameSize.width, gameSize.height);
@@ -190,6 +211,91 @@ export class BattleScene extends Phaser.Scene {
     });
     this.hooks.onReady?.();
     this.exposeHook();
+  }
+
+  private pinch: { d: number; z: number } | null = null;
+  private downAt: { x: number; y: number; t: number } | null = null;
+  private lastTapAt = 0;
+  private frameT = 0;
+  private frameGoal: { x: number; y: number; z: number } | null = null;
+  /** Until this time the boss intro owns the camera. */
+  private introUntil = 0;
+
+  private pinchActive(): boolean {
+    const a = this.input.pointer1;
+    const b = this.input.pointer2;
+    return !!a && !!b && a.isDown && b.isDown;
+  }
+
+  private startPinch(): void {
+    const a = this.input.pointer1!;
+    const b = this.input.pointer2!;
+    this.camDragging = false;
+    this.pinch = { d: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), z: this.cameras.main.zoom };
+  }
+
+  private movePinch(): void {
+    const a = this.input.pointer1!;
+    const b = this.input.pointer2!;
+    if (!this.pinch) return;
+    this.userFramed = true;
+    const d = Math.max(10, Math.hypot(a.x - b.x, a.y - b.y));
+    this.zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, this.pinch.z * (d / this.pinch.d));
+  }
+
+  /** Zoom keeping the world point under (px, py) where it is. */
+  private zoomAt(px: number, py: number, zoom: number): void {
+    const cam = this.cameras.main;
+    const before = cam.getWorldPoint(px, py);
+    const lo = this.sim ? this.wholeZoom(this.sim) * 0.85 : 0.15;
+    cam.setZoom(Phaser.Math.Clamp(zoom, Math.max(0.12, lo), 2.2));
+    cam.preRender();
+    const after = cam.getWorldPoint(px, py);
+    cam.scrollX += before.x - after.x;
+    cam.scrollY += before.y - after.y;
+    if (this.sim) this.applyBounds(this.sim);
+  }
+
+  /** Zoom that contains the whole battlefield. */
+  private wholeZoom(sim: BattleSim): number {
+    const cam = this.cameras.main;
+    return Math.min(cam.width / sim.width, cam.height / sim.height) * 0.9;
+  }
+
+  /**
+   * Automatic framing during a battle: contain every living unit (not the empty
+   * field), so the camera tightens as the fight converges. Never narrower than
+   * the units, never wider than the whole field. Any manual pan / zoom stops it;
+   * a double tap hands it back.
+   */
+  private autoFrame(sim: BattleSim, dt: number): void {
+    const cam = this.cameras.main;
+    if (this.userFramed || this.ended || this.time.now < this.introUntil) return;
+    if (cam.zoomEffect.isRunning || cam.panEffect.isRunning) return;
+    this.frameT -= dt;
+    if (this.frameT <= 0 || !this.frameGoal) {
+      this.frameT = 0.5;
+      let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, n = 0;
+      const add = (x: number, y: number) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; n++; };
+      for (const m of sim.mice) if (m.alive) add(m.x, m.y);
+      for (const e of sim.enemies) if (e.alive && !e.captured && !e.escaped) add(e.x, e.y);
+      if (n === 0) return;
+      const pad = 150;
+      let bw = x1 - x0 + pad * 2;
+      let bh = y1 - y0 + pad * 2;
+      bw = Math.max(bw, 760);
+      bh = Math.max(bh, 440);
+      const whole = this.wholeZoom(sim);
+      const z = Phaser.Math.Clamp(Math.min(cam.width / bw, cam.height / bh), whole, Math.max(whole, 1.1));
+      this.frameGoal = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, z };
+    }
+    const g = this.frameGoal;
+    const k = 1 - Math.exp(-dt * 1.6);
+    cam.setZoom(cam.zoom + (g.z - cam.zoom) * k);
+    this.applyBounds(sim);
+    const cx = cam.midPoint.x + (g.x - cam.midPoint.x) * k;
+    const cy = cam.midPoint.y + (g.y - cam.midPoint.y) * k;
+    cam.centerOn(cx, cy);
   }
 
   play(sim: BattleSim, mode: ViewMode, hooks: BattleViewHooks = {}): void {
@@ -211,6 +317,9 @@ export class BattleScene extends Phaser.Scene {
     this.rebuildDecor(sim);
     this.spawnUnits(sim);
     this.userFramed = false;
+    this.pinch = null;
+    this.frameGoal = null;
+    this.introUntil = 0;
     this.cameras.main.panEffect.reset();
     this.cameras.main.zoomEffect.reset();
     this.fitBattlefield(sim);
@@ -218,7 +327,10 @@ export class BattleScene extends Phaser.Scene {
     this.time.delayedCall(0, () => {
       if (this.sim === sim && !this.userFramed) this.fitBattlefield(sim);
     });
-    if (mode === "battle" && sim.stage.mode === "boss") this.time.delayedCall(30, () => this.bossIntro(sim));
+    if (mode === "battle" && sim.stage.mode === "boss" && !this.reducedFx) {
+      this.introUntil = this.time.now + 2400;
+      this.time.delayedCall(30, () => this.bossIntro(sim));
+    }
     this.exposeHook();
   }
 
@@ -297,6 +409,7 @@ export class BattleScene extends Phaser.Scene {
       this.lastHits = hits;
       if (fresh > 0) sfx.play("bite", { gap: 0.07, gain: Math.min(1, 0.35 + fresh * 0.05) });
     } else this.lastHits = sim.stats.frontHits + sim.stats.rearHits;
+    if (this.mode === "battle") this.autoFrame(sim, Math.min(0.1, delta / 1000));
     this.syncUnits(delta);
     this.drawHazards();
     this.tickSparks(delta);
