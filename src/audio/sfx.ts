@@ -11,6 +11,8 @@ export type Sfx =
 class SfxBank {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  /** Post-compressor node music connects to (music has its own level, not the sfx volume). */
+  private out: AudioNode | null = null;
   private noise: AudioBuffer | null = null;
   private volume = 0.5;
   private muted = false;
@@ -20,7 +22,13 @@ class SfxBank {
     this.volume = Math.max(0, Math.min(1, volume));
     this.muted = muted;
     if (this.master && this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume * 0.35, this.ctx.currentTime, 0.02);
+    if (this.out && this.ctx) (this.out as GainNode).gain.setTargetAtTime(this.muted ? 0 : 1, this.ctx.currentTime, 0.02);
   }
+
+  /** Shared context / output for the music module (null until unlocked). */
+  context(): AudioContext | null { return this.ctx; }
+  output(): AudioNode | null { return this.out; }
+  noiseBuffer(): AudioBuffer | null { return this.noise; }
 
   /** Tab hidden: suspend the whole audio graph; resume when visible again. */
   setHidden(hidden: boolean): void {
@@ -48,6 +56,11 @@ class SfxBank {
     comp.threshold.value = -18;
     comp.ratio.value = 6;
     this.master.connect(comp).connect(this.ctx.destination);
+    // Music bus goes through its own gate so "mute" silences it too.
+    const gate = this.ctx.createGain();
+    gate.gain.value = this.muted ? 0 : 1;
+    gate.connect(comp);
+    this.out = gate;
     const len = this.ctx.sampleRate;
     this.noise = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
     const d = this.noise.getChannelData(0);
@@ -140,12 +153,14 @@ export interface Settings {
   reducedFx: boolean;
   /** Contextual flow hints (stepper, base dock, first-battle teaching). Default on. */
   hints: boolean;
+  /** Background music level 0..1 (ambience included). */
+  music: number;
 }
 
 const KEY = "mouse-hero-settings";
 
 export function loadSettings(): Settings {
-  const def: Settings = { volume: 0.5, muted: false, speed: 1, reducedFx: false, hints: true };
+  const def: Settings = { volume: 0.5, muted: false, speed: 1, reducedFx: false, hints: true, music: 0.4 };
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return def;
@@ -156,6 +171,7 @@ export function loadSettings(): Settings {
       speed: s.speed === 2 ? 2 : 1,
       reducedFx: !!s.reducedFx,
       hints: s.hints !== false,
+      music: typeof s.music === "number" ? Math.max(0, Math.min(1, s.music)) : def.music,
     };
   } catch {
     return def;

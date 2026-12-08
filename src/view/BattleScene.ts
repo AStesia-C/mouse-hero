@@ -1,3 +1,4 @@
+import { music } from "../audio/music";
 import { ELITES, type EliteId } from "../sim/tide";
 import Phaser from "phaser";
 import { generateTextures } from "../assets/sprites";
@@ -415,6 +416,9 @@ export class BattleScene extends Phaser.Scene {
       const fresh = hits - this.lastHits;
       this.lastHits = hits;
       if (fresh > 0) sfx.play("bite", { gap: 0.07, gain: Math.min(1, 0.35 + fresh * 0.05) });
+      // Music heat: bites per frame, scaled, plus a floor while a boss is on the field.
+      const boss = sim.stage.mode === "boss" && sim.outcome === "running" ? 0.35 : 0;
+      music.intensity(sim.outcome === "running" ? Math.min(1, fresh / 8 + boss) : 0);
     } else this.lastHits = sim.stats.frontHits + sim.stats.rearHits;
     if (this.mode === "battle") this.autoFrame(sim, Math.min(0.1, delta / 1000));
     this.syncUnits(delta);

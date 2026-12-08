@@ -1,4 +1,5 @@
 import Phaser from "phaser";
+import { music, type Mood } from "../audio/music";
 import { BattleScene } from "../view/BattleScene";
 import { ELITES, ELITE_IDS, MAX_TIDE, TIDES, TIDE_LABEL, tideReward, type EliteId } from "../sim/tide";
 import { MAX_FALLEN, MAX_VETERANS, foldCaptain, pickVeteran, vetScore, type Veteran } from "../sim/veterans";
@@ -217,7 +218,12 @@ export class GameApp {
     tryGo();
     window.addEventListener("keydown", (e) => this.onKey(e));
     sfx.configure(this.settings.volume, this.settings.muted);
-    const unlock = () => sfx.unlock();
+    const unlock = () => {
+      sfx.unlock();
+      music.ensure();
+      music.setLevel(this.settings.music);
+      music.setMood(this.moodFor());
+    };
     window.addEventListener("pointerdown", unlock);
     window.addEventListener("keydown", unlock);
     this.mountSettings();
@@ -947,6 +953,7 @@ export class GameApp {
         this.showBase();
       },
       doFuse: () => this.doFuse(),
+      music: () => music.state(),
       /** Real battle with a sword template carrying both affixes of a combo. */
       comboStage: (synId: string, id: string) => {
         const syn = SYNERGIES.find((x) => x.id === synId);
@@ -2313,9 +2320,14 @@ export class GameApp {
     );
   }
 
+  private moodFor(): Mood {
+    return this.screen === "battle" ? "battle" : "base";
+  }
+
   private applySettings(): void {
     saveSettings(this.settings);
     sfx.configure(this.settings.volume, this.settings.muted);
+    music.setLevel(this.settings.music);
     if (this.scene) {
       this.scene.timeScale = this.settings.speed;
       this.scene.reducedFx = this.settings.reducedFx;
@@ -2335,6 +2347,8 @@ export class GameApp {
       const vol = el("input", { type: "range", min: "0", max: "100", value: String(Math.round(s.volume * 100)) }) as HTMLInputElement;
       vol.addEventListener("input", () => { s.volume = Number(vol.value) / 100; this.applySettings(); });
       vol.addEventListener("change", () => sfx.play("click"));
+      const mus = el("input", { type: "range", min: "0", max: "100", value: String(Math.round(s.music * 100)) }) as HTMLInputElement;
+      mus.addEventListener("input", () => { s.music = Number(mus.value) / 100; this.applySettings(); });
       const mute = el("input", { type: "checkbox" }) as HTMLInputElement;
       mute.checked = s.muted;
       mute.addEventListener("change", () => { s.muted = mute.checked; this.applySettings(); });
@@ -2358,6 +2372,7 @@ export class GameApp {
       panel.append(
         el("b", { text: "设置" }),
         el("label", {}, el("span", { text: "音量" }), vol),
+        el("label", {}, el("span", { text: "音乐" }), mus),
         el("label", {}, mute, el("span", { text: "静音（快捷键 M）" })),
         el("label", {}, el("span", { text: "战斗速度" }), speed),
         el("label", {}, fx, el("span", { text: "减少特效（不震屏、少粒子、不飘字）" })),
@@ -2381,6 +2396,7 @@ export class GameApp {
 
   private render(fn: () => HTMLElement): void {
     document.body.dataset.screen = this.screen;
+    music.setMood(this.moodFor());
     clear(this.ui);
     this.ui.append(fn());
   }

@@ -7,7 +7,7 @@ const MOBILE = process.env.MH_MOBILE === "1";
 async function main() {
   const vp = MOBILE ? { width: 844, height: 390, deviceScaleFactor: 2, isMobile: true, hasTouch: true } : { width: 1600, height: 900 };
   const browser = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--window-size=${vp.width},${vp.height}`, "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+    args: ["--autoplay-policy=no-user-gesture-required", "--no-sandbox", "--disable-dev-shm-usage", `--window-size=${vp.width},${vp.height}`, "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
     defaultViewport: vp });
   const page = await browser.newPage();
   const errs: string[] = [];
@@ -15,6 +15,9 @@ async function main() {
   await page.goto(`${BASE}?debug`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("button.btn");
   await sleep(1000);
+  // A real gesture so audio (and, from G1 on, the music scheduler) is running during the measurement.
+  await page.mouse.click(4, 4);
+  await sleep(300);
   for (const [stage, field] of [["queen-nest", "armor"], ["dusk-highland", "mixed"], ["ant-pass", "swarm"]] as const) {
     await page.evaluate((s, f) => { const d = (window as any).__mhDebug; d.unlockAll(); d.stage(s, f); }, stage, field);
     await sleep(4000);
