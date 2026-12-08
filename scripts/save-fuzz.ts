@@ -22,6 +22,8 @@ const cases: [string, unknown][] = [
   ["no v bare", { cheese: 10 }],
   ["array root", [1, 2]],
   ["good", good],
+  ["v4 mid save", { v: 4, c: { cheese: 300, lab: { furnace: 3, cold: 2, archive: 1, workshop: 1, field: 2 }, played: ["iron-hill", "ant-pass"], cleared: ["ant-pass"], flags: { firstBattleDone: true } } }],
+  ["v5 bad branch", { v: 5, c: { lab: { furnace: 2 }, branch: { furnace: "zzz" }, runs: { "ant-pass": "x" } } }],
 ];
 let bad = 0;
 for (const [name, val] of cases) {
@@ -31,7 +33,7 @@ for (const [name, val] of cases) {
     const c = r.campaign;
     const nums = [c.cheese, c.biomass, c.serial, ...Object.values(c.lab)];
     if (nums.some((n) => !Number.isFinite(n))) { bad++; note += " NaN!"; }
-    note += ` from v${r.from} repaired ${r.repaired} cheese ${c.cheese} lib ${c.library.length} lab ${c.lab.furnace}`;
+    note += ` from v${r.from} repaired ${r.repaired} cheese ${c.cheese} lib ${c.library.length} lab ${c.lab.furnace} branch ${JSON.stringify(c.branch)} runs ${JSON.stringify(c.runs)}`;
   }
   console.log(name.padEnd(22), note);
 }

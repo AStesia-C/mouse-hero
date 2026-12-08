@@ -8,7 +8,8 @@ import { batchName, enemyWord, roleLabel } from "./flavor";
 import { describeAdapt } from "./templates";
 import { portrayBatch, portrayalOf } from "./portray";
 import { fieldLine, isNewField } from "./fieldtalk";
-import { FIELD_LABEL, primaryKindsFromSamples } from "./validate";
+import { FIELD_LABEL } from "./validate";
+import { checkField, primaryField } from "./training";
 
 export interface ReportCard {
   batchName: string;
@@ -28,6 +29,27 @@ export interface ReportCard {
   elapsedMs: number;
   /** Hidden comparison seed for later "you may notice" moments, never shown as jargon. */
   overfitHint?: string;
+  /** Candidates picked along different directions (v5 reports). */
+  shortlist?: ShortlistEntry[];
+}
+
+export type Angle = "steady" | "specialist" | "safe" | "odd";
+/** Shortlist directions — category names for how a candidate was picked, not names for the mice. */
+export const ANGLE_LABEL: Record<Angle, string> = { specialist: "专才", steady: "稳健", safe: "低伤亡", odd: "最怪" };
+export const ANGLE_HOW: Record<Angle, string> = {
+  specialist: "主课分数最高",
+  steady: "抽检里最稳",
+  safe: "主课过半数线里损耗最低",
+  odd: "新词条最多、分数不垫底",
+};
+
+export interface ShortlistEntry {
+  angle: Angle;
+  view: CandidateView;
+  /** Measured differences against the batch's first pick. */
+  diff: string;
+  /** The first pick itself won this direction (shown as a badge, no extra card). */
+  sameAsBest: boolean;
 }
 
 export interface CandidateView {
@@ -75,7 +97,67 @@ export function buildReport(cfg: TrainConfig, out: TrainOutput, serial: number):
     riskNote: risk,
     elapsedMs: out.elapsedMs,
     overfitHint: overfit,
+    shortlist: shortlistOf(ranked, cfg),
   };
+}
+
+function checkLabel(cfg: TrainConfig): string {
+  const c = checkField(cfg);
+  return c === "mixed" ? "混编抽检" : `${FIELD_LABEL[c]}抽检`;
+}
+
+/**
+ * One candidate per direction. Every pick and every number in `diff` comes from
+ * the validation runs of this batch.
+ */
+export function shortlistOf(ranked: CandidateRecord[], cfg: TrainConfig): ShortlistEntry[] {
+  const best = ranked[0];
+  if (!best) return [];
+  const scored = ranked.filter((r) => r.template.scores);
+  if (scored.length < 4) return [];
+  const sp = (r: CandidateRecord) => r.template.scores!.specialist;
+  const cas = (r: CandidateRecord) => r.template.scores!.casualties;
+  const sorted = [...scored].sort((a, b) => sp(a) - sp(b));
+  const median = sp(sorted[Math.floor(sorted.length / 2)]!);
+  const scoreCut = [...scored].sort((a, b) => a.score - b.score)[Math.floor(scored.length * 0.4)]!.score;
+  const taken = new Set<string>();
+  const out: ShortlistEntry[] = [];
+  const pick = (angle: Angle, pool: CandidateRecord[], key: (r: CandidateRecord) => number) => {
+    const order = [...pool].sort((a, b) => key(b) - key(a) || b.score - a.score);
+    const top = order[0];
+    if (!top) return;
+    if (top.template.id === best.template.id) {
+      out.push({ angle, view: viewOf(best, cfg), diff: "", sameAsBest: true });
+      return;
+    }
+    const r = order.find((x) => x.template.id !== best.template.id && !taken.has(x.template.id));
+    if (!r) return;
+    taken.add(r.template.id);
+    out.push({ angle, view: viewOf(r, cfg), diff: diffLine(r, best, cfg), sameAsBest: false });
+  };
+  pick("specialist", scored, sp);
+  pick("steady", scored.filter((r) => r.mixed), (r) => r.mixed!.generalist * 0.6 + (1 - r.mixed!.casualties) * 0.4);
+  pick("safe", scored.filter((r) => sp(r) >= median), (r) => -cas(r));
+  const odd = scored.filter((r) => (r.template.fresh?.length ?? 0) > 0 && r.score >= scoreCut);
+  if (odd.length) pick("odd", odd, (r) => (r.template.fresh?.length ?? 0) + r.template.mutations.filter((m) => m.kind === "weird").length * 0.5);
+  return out;
+}
+
+function diffLine(r: CandidateRecord, best: CandidateRecord, cfg: TrainConfig): string {
+  const a = r.template.scores!;
+  const b = best.template.scores!;
+  const parts: { d: number; text: string }[] = [];
+  parts.push({ d: Math.abs(a.specialist - b.specialist), text: `主课 ${Math.round(a.specialist * 100)} 分（首选 ${Math.round(b.specialist * 100)}）` });
+  parts.push({ d: Math.abs(a.casualties - b.casualties), text: `损耗 ${Math.round(a.casualties * 100)}%（首选 ${Math.round(b.casualties * 100)}%）` });
+  if (r.mixed && best.mixed) {
+    const sa = 1 - r.mixed.casualties;
+    const sb = 1 - best.mixed.casualties;
+    parts.push({ d: Math.abs(sa - sb), text: `${checkLabel(cfg)}存活 ${Math.round(sa * 100)}%（首选 ${Math.round(sb * 100)}%）` });
+  }
+  if (r.armor && best.armor && r.armor.field === "armor" && Math.min(r.armor.crackTime, best.armor.crackTime) < 15) {
+    parts.push({ d: Math.abs(r.armor.crackTime - best.armor.crackTime) / 10, text: `破甲 ${formatCrack(r.armor.crackTime)}（首选 ${formatCrack(best.armor.crackTime)}）` });
+  }
+  return parts.sort((x, y) => y.d - x.d).slice(0, 2).map((p) => p.text).join(" · ");
 }
 
 function viewOf(rec: CandidateRecord, cfg: TrainConfig): CandidateView {
@@ -90,7 +172,7 @@ function viewOf(rec: CandidateRecord, cfg: TrainConfig): CandidateView {
       lines.push(`铁壳虫破甲：${formatCrack(a.crackTime)}，绕背命中 ${Math.round(a.rearRatio * 100)}%`);
     }
     if (rec.mixed) {
-      lines.push(`混编抽检：${grade(rec.mixed.generalist)}（存活 ${Math.round((1 - rec.mixed.casualties) * 100)}%）`);
+      lines.push(`${checkLabel(cfg)}：${grade(rec.mixed.generalist)}（存活 ${Math.round((1 - rec.mixed.casualties) * 100)}%）`);
     } else {
       lines.push(`高速软泥 / 毒蛙：本次未做深测，只跑了主靶场`);
     }
@@ -205,7 +287,10 @@ function overfitHint(best: CandidateRecord, cfg: TrainConfig): string | undefine
 }
 
 function validationBlurb(cfg: TrainConfig): string {
-  const field = primaryKindsFromSamples(cfg.samples.map((s) => s.enemy), cfg.fields);
+  const field = primaryField(cfg);
+  if (cfg.course?.primary || cfg.course?.check) {
+    return `选课：主课 ${FIELD_LABEL[field]}；前列另做${checkLabel(cfg)}`;
+  }
   if (cfg.goal !== "capture" && field !== "armor") {
     return `主靶场：${FIELD_LABEL[field]}（由样本构成决定）；本炉前列另做混编抽检`;
   }

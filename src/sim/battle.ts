@@ -79,6 +79,11 @@ export interface SimMouse {
   shoutT: number;
 }
 
+/** Cheese per kill (×2 for a live capture). The queen pays through the boss bonus instead. */
+export const KILL_LOOT: Partial<Record<EnemyKind, number>> = {
+  beetle: 2, slime: 1.5, frog: 2, wagon: 4, bomber: 2, ant: 0.4, crab: 8, tower: 10, queen: 0,
+};
+
 export interface SimEnemy {
   id: number;
   kind: EnemyKind;
@@ -1824,7 +1829,8 @@ export class BattleSim {
       this.stats.samplesCombat++;
       if (e.marked > 0.3) this.stats.samplesRecord++;
     }
-    this.stats.cheeseLoot += how === "capture" ? 4 : 2;
+    // Loot follows what the enemy is worth: an ant crumb is not a crab.
+    this.stats.cheeseLoot += (KILL_LOOT[e.kind] ?? 1) * (how === "capture" ? 2 : 1);
   }
 
   private pickTarget(m: SimMouse): number {
@@ -1968,7 +1974,6 @@ export class BattleSim {
   private refreshStats(): void {
     this.stats.miceAlive = this.livingMice();
     this.stats.enemiesAlive = this.livingEnemies();
-    this.stats.biomassLoot = Math.floor((this.miceStart - this.stats.miceAlive) * 0.15);
   }
 
   private checkOutcome(): void {
@@ -2078,6 +2083,10 @@ export class BattleSim {
     this.stats.cheeseLoot += this.stage.mode === "convoy" && this.outcome === "victory" ? 18 : 6;
     if (this.outcome === "victory" && (this.stage.mode === "siege" || this.stage.mode === "boss")) this.stats.cheeseLoot += 20;
     if (this.outcome === "victory") this.stats.cheeseLoot += 10;
+    this.stats.cheeseLoot = Math.round(this.stats.cheeseLoot);
+    // Biomass comes from mice that come home, never from the fallen.
+    const k = this.outcome === "victory" ? 0.1 : this.outcome === "retreated" ? 0.06 : this.outcome === "timeout" ? 0.04 : 0;
+    this.stats.biomassLoot = Math.floor(this.stats.miceAlive * k);
   }
 
   private bumpAff(id: string, n = 1): void {

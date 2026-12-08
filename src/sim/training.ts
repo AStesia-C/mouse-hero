@@ -24,6 +24,25 @@ export interface TrainConfig {
   serial?: number;
   /** Validation fields the lab has built; undefined = all. */
   fields?: ValField[];
+  /**
+   * 选课: which field is the main course (default: decided by the samples) and which
+   * field the front-runners are spot-checked on (default: mixed).
+   */
+  course?: { primary?: ValField; check?: ValField };
+}
+
+/** Main validation field for a config (course choice wins when the lab has that field). */
+export function primaryField(cfg: TrainConfig): ValField {
+  const p = cfg.course?.primary;
+  if (p && (!cfg.fields || cfg.fields.includes(p))) return p;
+  return primaryKindsFromSamples(cfg.samples.map((s) => s.enemy), cfg.fields);
+}
+
+/** Spot-check field for the front-runners. */
+export function checkField(cfg: TrainConfig): ValField {
+  const c = cfg.course?.check;
+  if (c && (!cfg.fields || cfg.fields.includes(c) || c === "mixed")) return c;
+  return "mixed";
 }
 
 export interface CandidateRecord {
@@ -226,7 +245,8 @@ export function evaluateCandidates(
 ): TrainOutput {
   const t0 = now();
   const seed = cfg.seed ?? hashString(cfg.base.id + "val");
-  const primary = primaryKindsFromSamples(cfg.samples.map((s) => s.enemy), cfg.fields);
+  const primary = primaryField(cfg);
+  const check = checkField(cfg);
   const records: CandidateRecord[] = [];
 
   for (let i = 0; i < candidates.length; i++) {
@@ -254,7 +274,7 @@ export function evaluateCandidates(
     const r = records[i]!;
     const isMut = (r.template.fresh?.length ?? 0) > 0 || r.template.origin === "mutant";
     if (i < extraN || isMut) {
-      r.mixed = runValidation(r.template, "mixed", seed + 9000 + i);
+      r.mixed = runValidation(r.template, check, seed + 9000 + i);
       if (cfg.goal === "capture" || r.template.role === "net") {
         r.capture = runValidation(r.template, "capture", seed + 18000 + i);
       }

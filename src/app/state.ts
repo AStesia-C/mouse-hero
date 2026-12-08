@@ -5,7 +5,7 @@ import { allStock, cloneTemplate } from "../sim/templates";
 import { normalizeTraits, normalizeWeights } from "../sim/traits";
 import { unlockedIds, nodeOf } from "../sim/campaign";
 import { refreshMutations } from "../sim/affixes";
-import { archiveSize, type BestiaryEntry, type FacilityId } from "./lab";
+import { archiveSize, stackCap, type BestiaryEntry, type Branch, type FacilityId } from "./lab";
 
 export const ARCHIVE_SIZE = 6;
 export const MAX_DEPLOY_TEMPLATES = 3;
@@ -36,12 +36,16 @@ export interface Campaign {
   rewarded: string[];
   /** Facility levels (1..3). */
   lab: Record<FacilityId, number>;
+  /** Direction picked when a branching facility went to level 2 (v5). */
+  branch: Partial<Record<FacilityId, Branch>>;
+  /** Battles fought per stage (v5) — loot from a node shrinks with every repeat. */
+  runs: Record<string, number>;
   bestiary: Record<string, BestiaryEntry>;
   sorties: number;
 }
 
 export const SAVE_KEY = "mouse-hero-save";
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 
 export function newCampaign(): Campaign {
   return {
@@ -64,6 +68,8 @@ export function newCampaign(): Campaign {
     played: [],
     rewarded: [],
     lab: { furnace: 1, cold: 1, archive: 1, workshop: 1, field: 1 },
+    branch: {},
+    runs: {},
     bestiary: {},
     sorties: 0,
   };
@@ -240,6 +246,17 @@ const STEPS: Record<number, (c: Raw) => Raw> = {
   2: (c) => ({ ...c, played: Array.isArray(c.played) ? c.played : [], rewarded: Array.isArray(c.rewarded) ? c.rewarded : [], sorties: c.sorties ?? 0 }),
   // v3 -> v4: guide tips. Seeded from progress so veterans skip the first-loop tips.
   3: (c) => ({ ...c, guideSeen: Array.isArray(c.guideSeen) ? c.guideSeen : [] }),
+  // v4 -> v5: facility branches and per-stage run counts. Existing level-2+ facilities
+  // keep exactly what they had (the "a" direction is the old linear path); every stage
+  // already fought counts as one run.
+  4: (c) => {
+    const lab = isObj(c.lab) ? c.lab : {};
+    const branch: Raw = {};
+    for (const f of ["furnace", "cold", "workshop"]) if (Number(lab[f]) >= 2) branch[f] = "a";
+    const runs: Raw = {};
+    if (Array.isArray(c.played)) for (const id of c.played) if (typeof id === "string") runs[id] = 1;
+    return { ...c, branch, runs };
+  },
 };
 
 function migrateSteps(src: Raw, from: number): Raw {
@@ -381,11 +398,22 @@ function sanitize(src: Raw, k: { n: number }): Campaign {
     unlocked: [],
     bestiary: fixBestiary(src.bestiary, k),
     lab: { ...base.lab },
+    branch: {},
+    runs: {},
     archive: [],
   };
   if (src.library !== undefined && !Array.isArray(src.library)) k.n++;
   const labIn = isObj(src.lab) ? src.lab : {};
   for (const f of FAC) c.lab[f] = Math.round(num(labIn[f], 1, 1, 3, k));
+  const brIn = isObj(src.branch) ? src.branch : {};
+  for (const f of ["furnace", "cold", "workshop"] as FacilityId[]) {
+    if (c.lab[f] < 2) continue;
+    const b = brIn[f];
+    if (b !== "a" && b !== "b" && b !== undefined) k.n++;
+    c.branch[f] = b === "b" ? "b" : "a";
+  }
+  const runsIn = isObj(src.runs) ? src.runs : {};
+  for (const [id, n] of Object.entries(runsIn)) c.runs[id] = Math.round(num(n, 0, 0, 1e6, k));
   const arch = Array.isArray(src.archive) ? src.archive.map((t) => fixTemplate(t, k)) : [];
   const size = Math.max(archiveSize(c), arch.length);
   c.archive = Array.from({ length: size }, (_, i) => arch[i] ?? null);
@@ -436,11 +464,42 @@ export function saveToSlot(c: Campaign, slot: number, template: Template): Campa
 }
 
 export function addSamples(c: Campaign, stacks: SampleStack[]): Campaign {
-  return { ...c, library: absorb(c.library, stacks) };
+  return addSamplesCapped(c, stacks).campaign;
+}
+
+/** Merge new samples; each stack is capped by the cold store, the overflow is discarded. */
+export function addSamplesCapped(c: Campaign, stacks: SampleStack[]): { campaign: Campaign; dropped: number } {
+  const cap = stackCap(c);
+  let dropped = 0;
+  const library = absorb(c.library, stacks).map((s) => {
+    if (s.rare || s.count <= cap) return s;
+    dropped += s.count - cap;
+    return { ...s, count: cap };
+  });
+  return { campaign: { ...c, library }, dropped };
 }
 
 export function deployCost(total: number): number {
   return Math.max(0, Math.ceil(total / 10));
+}
+
+/** Loot share by how many times this stage was fought before: 100% / 70% / 50% / then 30%. */
+export function lootShare(c: Campaign, stageId: string): number {
+  const n = c.runs[stageId] ?? 0;
+  return [1, 0.7, 0.5][n] ?? 0.3;
+}
+
+/**
+ * Bank a battle's loot with the repeat discount, and count the run.
+ * Returns what was actually paid and the share used.
+ */
+export function bankLoot(c: Campaign, stageId: string, cheese: number, biomass: number): { cheese: number; biomass: number; share: number } {
+  const share = lootShare(c, stageId);
+  const paid = { cheese: Math.round(cheese * share), biomass: Math.round(biomass * share), share };
+  c.cheese += paid.cheese;
+  c.biomass += paid.biomass;
+  c.runs[stageId] = (c.runs[stageId] ?? 0) + 1;
+  return paid;
 }
 
 export function openStages(c: Campaign): void {

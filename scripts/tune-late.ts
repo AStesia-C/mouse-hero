@@ -7,8 +7,8 @@ import { stockTemplate } from "../src/sim/templates";
 import { generateCandidates, evaluateCandidates } from "../src/sim/training";
 import { buildReport } from "../src/sim/report";
 import { stacksFromBattle } from "../src/sim/samples";
-import { newCampaign, addSamples, recordResult, refreshUnlocks, deployCost } from "../src/app/state";
-import { allowedFields, consumeSamples, decayLibrary, maxMice, upgrade, upgradeCost, recordBestiary, archiveSize, type FacilityId } from "../src/app/lab";
+import { newCampaign, addSamples, recordResult, refreshUnlocks, bankLoot } from "../src/app/state";
+import { allowedFields, consumeSamples, decayLibrary, deployCostFor, maxMice, upgrade, upgradeCost, recordBestiary, archiveSize, type FacilityId } from "../src/app/lab";
 import { CAMPAIGN } from "../src/sim/campaign";
 import type { EnemyKind, Template } from "../src/sim/types";
 
@@ -22,7 +22,7 @@ function fight(stageId: string, deploy: DeployGroup[], seed: number) {
   const st = getStage(stageId);
   const total = deploy.reduce((s, g) => s + g.count, 0);
   if (!st.tutorialLoss) {
-    c.cheese -= deployCost(total);
+    c.cheese -= deployCostFor(c, total);
     decayLibrary(c);
     c.sorties++;
   }
@@ -31,8 +31,7 @@ function fight(stageId: string, deploy: DeployGroup[], seed: number) {
   battles++;
   const kinds = [...new Set(sim.enemies.map((e) => e.kind))];
   c = addSamples(c, stacksFromBattle(st, sim.stats, kinds));
-  c.cheese += sim.stats.cheeseLoot;
-  c.biomass += sim.stats.biomassLoot;
+  bankLoot(c, stageId, sim.stats.cheeseLoot, sim.stats.biomassLoot);
   recordBestiary(c, st.name, sim.enemies.map((e) => ({ kind: e.kind, rare: e.rare })), sim.stats.byKind, sim.stats.rareKinds, sim.stats.bossKilled);
   if (stageId === "iron-hill") c.flags.firstBattleDone = true;
   if (stageId === "iron-hill-rematch" && sim.outcome === "victory") c.flags.rematchDone = true;

@@ -7,8 +7,8 @@ import { stockTemplate } from "../src/sim/templates";
 import { generateCandidates, evaluateCandidates } from "../src/sim/training";
 import { buildReport } from "../src/sim/report";
 import { stacksFromBattle } from "../src/sim/samples";
-import { newCampaign, addSamples, recordResult, refreshUnlocks, deployCost } from "../src/app/state";
-import { allowedFields, consumeSamples, decayLibrary, maxMice, upgrade, upgradeCost, recordBestiary, archiveSize, type FacilityId } from "../src/app/lab";
+import { newCampaign, addSamples, recordResult, refreshUnlocks, bankLoot } from "../src/app/state";
+import { allowedFields, consumeSamples, decayLibrary, deployCostFor, maxMice, purchases, upgrade, upgradeCost, recordBestiary, archiveSize, type FacilityId } from "../src/app/lab";
 import { CAMPAIGN } from "../src/sim/campaign";
 import type { EnemyKind, Template } from "../src/sim/types";
 
@@ -17,12 +17,13 @@ const seedBase = Number(process.argv[2] ?? 1);
 let battles = 0;
 let trains = 0;
 const log: string[] = [];
+const curve: string[] = [];
 
 function fight(stageId: string, deploy: DeployGroup[], seed: number) {
   const st = getStage(stageId);
   const total = deploy.reduce((s, g) => s + g.count, 0);
   if (!st.tutorialLoss) {
-    c.cheese -= deployCost(total);
+    c.cheese -= deployCostFor(c, total);
     decayLibrary(c);
     c.sorties++;
   }
@@ -31,8 +32,7 @@ function fight(stageId: string, deploy: DeployGroup[], seed: number) {
   battles++;
   const kinds = [...new Set(sim.enemies.map((e) => e.kind))];
   c = addSamples(c, stacksFromBattle(st, sim.stats, kinds));
-  c.cheese += sim.stats.cheeseLoot;
-  c.biomass += sim.stats.biomassLoot;
+  bankLoot(c, stageId, sim.stats.cheeseLoot, sim.stats.biomassLoot);
   recordBestiary(c, st.name, sim.enemies.map((e) => ({ kind: e.kind, rare: e.rare })), sim.stats.byKind, sim.stats.rareKinds, sim.stats.bossKilled);
   if (stageId === "iron-hill") c.flags.firstBattleDone = true;
   if (stageId === "iron-hill-rematch" && sim.outcome === "victory") c.flags.rematchDone = true;
@@ -94,7 +94,7 @@ for (const id of order) {
   while (!c.cleared.includes(id) && tries < 5) {
     refreshUnlocks(c);
     if (!c.unlocked.includes(id)) { log.push(`  ${id} 未解锁`); break; }
-    if (c.cheese < deployCost(maxMice(c))) { c.cheese += 30; log.push("    食堂救济 +30"); }
+    if (c.cheese < deployCostFor(c, maxMice(c))) { c.cheese += 30; log.push("    食堂救济 +30"); }
     tries++;
     const { sim, reward } = fight(id, deploy(), 100 + tries * 13 + seedBase);
     const s = sim.stats;
@@ -105,7 +105,9 @@ for (const id of order) {
     }
     tryUpgrades();
   }
+  curve.push(`${id}:${c.cheese}/${c.biomass}/升${purchases(c)}`);
 }
+console.log("经济曲线（节点:奶酪/生物质/已购升级）", curve.join("  "));
 console.log(log.join("\n"));
 console.log(`\n通关 ${c.cleared.length} 关，战斗 ${battles} 场，训练 ${trains} 炉；奶酪 ${c.cheese} 生物质 ${c.biomass}；设施 ${JSON.stringify(c.lab)}；档案 ${c.archive.filter(Boolean).length}/${archiveSize(c)}`);
 console.log("图鉴", Object.entries(c.bestiary).map(([k, e]) => `${k}:${e.seen}/${e.killed}/${e.captured}/稀有${e.rareCaptured}`).join(" "));
