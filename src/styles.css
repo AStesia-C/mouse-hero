@@ -917,3 +917,7 @@ body[data-screen="report"] .settings-panel, body[data-screen="debrief"] .setting
 /* Batch F: tides */
 .tide-debrief { margin: 8px 0; font-size: 14px; line-height: 1.6; padding: 6px 10px; border-radius: 8px; background: rgba(90, 140, 200, 0.12); }
 .post:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Batch G3: challenge wall */
+.beast-grid.wall .beast.done { border-color: rgba(224, 160, 32, 0.7); background: linear-gradient(90deg, rgba(255, 220, 100, 0.22), rgba(255, 255, 255, 0.3)); }
+.beast-grid.wall .bar { background: rgba(60, 40, 20, 0.15); }

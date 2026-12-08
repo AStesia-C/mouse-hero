@@ -1,3 +1,4 @@
+import type { StageRecord } from "./challenges";
 import { SYNERGIES } from "../sim/affixes";
 import { ELITE_IDS, MAX_TIDE } from "../sim/tide";
 import { MAX_FALLEN, MAX_VETERANS, type Veteran } from "../sim/veterans";
@@ -54,10 +55,13 @@ export interface Campaign {
   eliteBook: Record<string, { seen: number; killed: number; first: string }>;
   /** Affix combos seen firing in a real battle (v8): where first, and total times fired. */
   combos: Record<string, { first: string; fired: number }>;
+  /** Per stage@tide bests from real wins (v9), and challenge completions (id → when/where). */
+  records: Record<string, StageRecord>;
+  challenges: Record<string, string>;
 }
 
 export const SAVE_KEY = "mouse-hero-save";
-export const SAVE_VERSION = 8;
+export const SAVE_VERSION = 9;
 
 export function newCampaign(): Campaign {
   return {
@@ -87,6 +91,8 @@ export function newCampaign(): Campaign {
     tides: {},
     eliteBook: {},
     combos: {},
+    records: {},
+    challenges: {},
     bestiary: {},
     sorties: 0,
   };
@@ -285,6 +291,8 @@ const STEPS: Record<number, (c: Raw) => Raw> = {
   },
   // v7 -> v8: combo discoveries; nobody has seen one counted yet.
   7: (c) => ({ ...c, combos: isObj(c.combos) ? c.combos : {} }),
+  // v8 -> v9: records and challenge wall start empty (no per-battle history was kept before).
+  8: (c) => ({ ...c, records: isObj(c.records) ? c.records : {}, challenges: isObj(c.challenges) ? c.challenges : {} }),
 };
 
 function migrateSteps(src: Raw, from: number): Raw {
@@ -455,6 +463,8 @@ function sanitize(src: Raw, k: { n: number }): Campaign {
     tides: {},
     eliteBook: {},
     combos: {},
+    records: {},
+    challenges: {},
     veterans: fixVets(src.veterans, true, k),
     fallen: fixVets(src.fallen, false, k),
     archive: [],
@@ -487,6 +497,13 @@ function sanitize(src: Raw, k: { n: number }): Campaign {
     if (!SYNERGIES.some((x) => x.id === id) || !isObj(r)) { k.n++; continue; }
     c.combos[id] = { first: typeof r.first === "string" ? r.first : "", fired: Math.round(num(r.fired, 0, 0, 1e9, k)) };
   }
+  const recIn = isObj(src.records) ? src.records : {};
+  for (const [key, r] of Object.entries(recIn)) {
+    if (!isObj(r)) { k.n++; continue; }
+    c.records[key] = { wins: Math.round(num(r.wins, 0, 0, 1e7, k)), bestAlive: Math.round(num(r.bestAlive, 0, 0, 1000, k)), fastest: Math.round(num(r.fastest, 0, 0, 1e5, k)), flawless: Math.round(num(r.flawless, 0, 0, 1e7, k)) };
+  }
+  const chIn = isObj(src.challenges) ? src.challenges : {};
+  for (const [id, v] of Object.entries(chIn)) if (typeof v === "string") c.challenges[id] = v.slice(0, 80); else k.n++;
   if (c.flags.rematchDone && !c.cleared.includes("iron-hill-rematch")) c.cleared.push("iron-hill-rematch");
   for (const id of c.cleared) if (!c.tides[id]) c.tides[id] = 1;
   if (c.flags.firstBattleDone && !c.played.includes("iron-hill")) c.played.push("iron-hill");

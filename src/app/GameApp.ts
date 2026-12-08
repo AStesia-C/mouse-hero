@@ -1,4 +1,5 @@
 import Phaser from "phaser";
+import { CHALLENGES, recordWin, settleChallenges } from "./challenges";
 import { music, type Mood } from "../audio/music";
 import { BattleScene } from "../view/BattleScene";
 import { ELITES, ELITE_IDS, MAX_TIDE, TIDES, TIDE_LABEL, tideReward, type EliteId } from "../sim/tide";
@@ -146,7 +147,7 @@ export class GameApp {
   private awaitingNet = false;
   private lastStage: StageDef | null = null;
   private lastSim: BattleSim | null = null;
-  private baseTab: "samples" | "furnace" | "archive" | "workshop" | "reports" | "lab" | "bestiary" = "furnace";
+  private baseTab: "samples" | "furnace" | "archive" | "workshop" | "reports" | "lab" | "bestiary" | "wall" = "furnace";
   private fusePick: string[] = [];
   private fuseResult: { child: Template; lines: string[] } | null = null;
   private spoilNote = "";
@@ -731,6 +732,8 @@ export class GameApp {
     const vetLines = this.updateVeterans(sim, stage);
     const tideLines = this.tideDebrief(sim, stage);
     const comboLines = this.comboDebrief(sim, stage);
+    if (sim.outcome === "victory" && !first) recordWin(this.campaign, `${stage.id}@${tide}`, st.miceAlive, st.miceStart, st.time);
+    const wallDone = settleChallenges(this.campaign, `${stage.name}${tide > 1 ? ` · ${TIDE_LABEL[tide]}` : ""} · 第 ${this.campaign.sorties} 次出征`);
     this.persist();
     const extraStats: HTMLElement[] = [];
     if (st.blastDeaths) extraStats.push(stat("被炸飞", fmt(st.blastDeaths)));
@@ -776,6 +779,7 @@ export class GameApp {
         merged.dropped > 0 ? el("p", { class: "note", text: `样本柜每叠上限 ${stackCap(this.campaign)}：溢出的 ${fmt(merged.dropped)} 份被压实丢弃。冷库升级可以放宽。` }) : null,
         vetLines.length ? el("div", { class: "vet-debrief" }, el("b", { text: "老兵　" }), el("span", { text: vetLines.join("；") })) : null,
         comboLines.length ? el("p", { class: "note reward", text: comboLines.join("；") }) : null,
+        wallDone.length ? el("p", { class: "note reward", text: `挑战墙：${wallDone.map((ch) => `「${ch.title}」达成，奶酪 +${ch.reward}`).join("；")}` }) : null,
         affLines.length ? el("div", { class: "aff-debrief" }, el("b", { text: "词条实况　" }), el("span", { text: affLines.join("；") })) : null,
         firsts.length ? el("p", { class: "note reward", text: `图鉴新页：${firsts.map((k) => ENEMY_LABEL[k]).join("、")}。去「图鉴」看解剖备忘。` }) : null,
         this.spoilNote ? el("p", { class: "note", text: this.spoilNote }) : null,
@@ -887,9 +891,9 @@ export class GameApp {
         if (node) this.selectedNode = node;
         this.showBase();
       },
-      stage: (id: string, field?: string) => {
+      stage: (id: string, field?: string, mul = 1) => {
         const sw = debugSword(field);
-        const total = getStage(id).suggestedTotal;
+        const total = Math.min(512, Math.round(getStage(id).suggestedTotal * mul));
         const deploy: DeployGroup[] = [
           { template: sw, count: Math.round(total * 0.65) },
           { template: stockTemplate("shield"), count: Math.round(total * 0.18) },
@@ -1012,6 +1016,7 @@ export class GameApp {
         this.navBtn("reports", "训练报表"),
         this.navBtn("lab", "设施"),
         this.navBtn("bestiary", "图鉴"),
+        this.navBtn("wall", "挑战墙"),
       );
       const work = el("div", { class: "work" }, this.basePanel());
       return el("div", { class: "base" },
@@ -1079,6 +1084,8 @@ export class GameApp {
         return this.labPanel();
       case "bestiary":
         return this.bestiaryPanel();
+      case "wall":
+        return this.wallPanel();
     }
   }
 
@@ -1801,6 +1808,42 @@ export class GameApp {
     }
     box.append(grid);
     box.append(this.eliteBookBlock());
+    return box;
+  }
+
+  private wallPanel(): HTMLElement {
+    const c = this.campaign;
+    const doneN = CHALLENGES.filter((ch) => c.challenges[ch.id]).length;
+    const box = el("div", { class: "panel" },
+      el("h3", { text: `挑战墙 ${doneN} / ${CHALLENGES.length}` }),
+      el("p", { class: "note", text: "打完母后之后的长线目标。进度只看存档里真实打出来的记录：潮位、每个节点的最好成绩、图鉴、老兵。达成时发奶酪，用来继续刷高潮位。" }),
+    );
+    const grid = el("div", { class: "beast-grid wall" });
+    for (const ch of CHALLENGES) {
+      const [a, b] = ch.progress(c);
+      const done = c.challenges[ch.id];
+      grid.append(el("div", { class: `beast${done ? " done" : ""}` },
+        el("b", { text: `${done ? "✓ " : ""}${ch.title}` }),
+        el("p", { class: "meta", text: ch.goal }),
+        el("div", { class: "bar" }, el("i", { style: `width:${Math.round((Math.min(a, b) / b) * 100)}%` })),
+        el("p", { text: done ? `达成：${done}` : `${a} / ${b} · 奖励奶酪 ${ch.reward}` }),
+      ));
+    }
+    box.append(grid);
+    // Per-node bests, straight from the records.
+    const rows = Object.entries(c.records).sort(([x], [y]) => x.localeCompare(y));
+    if (rows.length) {
+      box.append(el("h3", { style: "font-size:18px;margin-top:16px", text: "节点最好成绩" }));
+      const list = el("div", { class: "list" });
+      for (const [key, r] of rows) {
+        const [id, t] = key.split("@");
+        if (!id || !nodeExists(id)) continue;
+        list.append(el("div", { class: "list-item" },
+          el("div", {}, el("div", { text: `${getStage(id).name} · ${TIDE_LABEL[Number(t) || 1]}` }),
+            el("div", { class: "meta", text: `胜 ${r.wins} 场 · 最高存活 ${(r.bestAlive / 10).toFixed(1)}% · 最快 ${r.fastest} 秒 · 零阵亡 ${r.flawless} 次` }))));
+      }
+      box.append(list);
+    }
     return box;
   }
 
