@@ -423,6 +423,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.mode === "battle") this.autoFrame(sim, Math.min(0.1, delta / 1000));
     this.syncUnits(delta);
     this.drawHazards();
+    this.drawTells();
     this.tickSparks(delta);
     if (!this.ended && sim.outcome !== "running") {
       this.ended = true;
@@ -805,6 +806,48 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
+  /**
+   * Attack tells, read from the sim's own timers (view only, no rule change):
+   * a crab's claw arc reddens in the last 0.4 s before its sweep comes off cooldown
+   * with mice in reach; a queen's stomp ring tightens in the last 0.7 s when a crowd is on her.
+   */
+  private lastTell: { kind: string; x: number; y: number; t: number } | null = null;
+
+  private drawTells(): void {
+    const sim = this.sim;
+    const g = this.marks;
+    if (!sim || !g || this.mode !== "battle" || sim.outcome !== "running") return;
+    for (const e of sim.enemies) {
+      if (!e.alive || e.stun > 0) continue;
+      if (e.kind === "crab" && e.cd < 0.4) {
+        const reach = e.attackRange + 12;
+        let n = 0;
+        for (const m of sim.mice) if (m.alive && Math.abs(m.x - e.x) < reach && Math.abs(m.y - e.y) < reach && ++n >= 3) break;
+        if (n < 3) continue;
+        const k = 1 - e.cd / 0.4;
+        this.lastTell = { kind: "crab", x: e.x, y: e.y, t: this.time.now };
+        g.fillStyle(0xff4020, 0.1 + 0.22 * k);
+        g.slice(e.x, e.y, reach + 4, e.facing - 1.2, e.facing + 1.2, false);
+        g.fillPath();
+        g.lineStyle(2, 0xff6a40, 0.5 + 0.4 * k);
+        g.beginPath();
+        g.arc(e.x, e.y, reach + 4, e.facing - 1.2, e.facing + 1.2, false);
+        g.strokePath();
+      } else if (e.kind === "queen" && e.stompCd < 0.7) {
+        const r = e.radius + 70;
+        let n = 0;
+        for (const m of sim.mice) if (m.alive && (m.x - e.x) ** 2 + (m.y - e.y) ** 2 < r * r && ++n >= 10) break;
+        if (n < 10) continue;
+        const k = 1 - e.stompCd / 0.7;
+        this.lastTell = { kind: "queen", x: e.x, y: e.y, t: this.time.now };
+        g.lineStyle(3, 0xff5030, 0.4 + 0.5 * k);
+        g.strokeCircle(e.x, e.y, (e.radius + 96) * (1.25 - 0.25 * k));
+        g.fillStyle(0xff3010, 0.06 + 0.12 * k);
+        g.fillCircle(e.x, e.y, e.radius + 96);
+      }
+    }
+  }
+
   private drawHazards(): void {
     const sim = this.sim;
     if (!sim || !this.nets || !this.marks) return;
@@ -1151,6 +1194,7 @@ export class BattleScene extends Phaser.Scene {
       outcome: () => this.sim?.outcome ?? "idle",
       mode: () => this.mode,
       mice: () => this.sim?.livingMice() ?? 0,
+      tell: () => (this.lastTell && this.time.now - this.lastTell.t < 60 ? this.lastTell : null),
       captain: () => {
         const m = this.sim && this.sim.captainId >= 0 ? this.sim.mice[this.sim.captainId] : undefined;
         return m ? { x: m.x, y: m.y, alive: m.alive } : null;
