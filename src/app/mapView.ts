@@ -37,6 +37,14 @@ export function rareSummary(stage: StageDef): string {
   return names.length ? `可能出现稀有变种：${[...new Set(names)].join("、")}` : "";
 }
 
+/** Phone map: label side per node, chosen so no label overlaps a dot or another label on the 960px board. */
+const PHONE_LBL_SIDE: Record<string, "above" | "left" | "right"> = {
+  "catch-pasture": "above",
+  "bomb-greenhouse": "above",
+  "west-road": "left",
+  "ant-pass": "left",
+};
+
 export interface MapCallbacks {
   selected: string;
   onSelect: (id: string) => void;
@@ -47,6 +55,8 @@ export function campaignMap(c: Campaign, cb: MapCallbacks): HTMLElement {
   const played = new Set(c.played);
   if (c.flags.firstBattleDone) played.add("iron-hill");
   const board = el("div", { class: "map-board hit" });
+  const inner = el("div", { class: "map-inner" });
+  board.append(inner);
   // tunnels between nodes
   const svgNS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNS, "svg");
@@ -65,21 +75,23 @@ export function campaignMap(c: Campaign, cb: MapCallbacks): HTMLElement {
     line.setAttribute("vector-effect", "non-scaling-stroke");
     svg.append(line);
   }
-  board.append(svg);
+  inner.append(svg);
 
   for (const n of CAMPAIGN) {
     const stage = getStage(n.id);
     const open = c.unlocked.includes(n.id) && isUnlocked(n, cleared, played);
     const done = cleared.has(n.id) || (n.kind === "tutorial" && played.has(n.id));
     const cls = ["map-node", n.kind, open ? "open" : "locked", done ? "done" : "", cb.selected === n.id ? "sel" : ""].join(" ");
-    const node = el("button", { class: cls, style: `left:${n.x}%;top:${n.y}%` },
+    const side = PHONE_LBL_SIDE[n.id];
+    const node = el("button", { class: `${cls}${side ? ` lbl-${side}` : ""}`, style: `left:${n.x}%;top:${n.y}%` },
       el("span", { class: "dot", text: done ? "✓" : n.kind === "boss" ? "♛" : open ? "" : "?" }),
       el("span", { class: "lbl", text: open || done ? stage.name : "？？？" }),
     );
     node.addEventListener("click", () => cb.onSelect(n.id));
-    board.append(node);
+    inner.append(node);
   }
-  return el("div", { class: "map-scroll hit" }, board);
+  const sc = el("div", { class: "map-scroll hit" }, board);
+  return sc;
 }
 
 export function nodeDetail(c: Campaign, id: string, deploy: Template[] = []): { el: HTMLElement; open: boolean; stage: StageDef } {

@@ -172,7 +172,7 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
   gap: 12px;
 }
 /* Solid panels: a live blur over the WebGL canvas halves frame rate on phones (research/03 §2.3). */
-.pill, .cmd-bar, .log, .debug, .coach {
+.pill, .cmd-bar, .log, .coach {
   background: rgba(26, 20, 16, 0.88);
   border: 1px solid var(--line);
   color: var(--paper);
@@ -255,18 +255,6 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
   text-align: center;
 }
 
-.debug {
-  position: absolute;
-  right: 16px;
-  top: 92px;
-  width: 240px;
-  padding: 8px 10px 10px;
-  font-size: 12px;
-  pointer-events: auto;
-  color: #e8d5b0;
-}
-.debug summary { cursor: pointer; color: var(--brass); letter-spacing: 0.08em; font-size: 11px; }
-.debug pre { margin: 8px 0 0; white-space: pre-wrap; line-height: 1.45; }
 
 /* ---------- Debrief / base ---------- */
 .shade {
@@ -890,8 +878,7 @@ body:not([data-screen="battle"]) .settings-panel { top: 58px; right: max(12px, e
   .pill .v { font-size: 13px; margin-top: 1px; line-height: 1.3; }
   .pill .sub { font-size: 11px; }
   .pill .bar { margin-top: 3px; height: 5px; }
-  .hud .debug { display: none; }
-  .cmd-bar { left: max(78px, calc(env(safe-area-inset-left) + 70px)); right: max(8px, env(safe-area-inset-right)); bottom: max(6px, env(safe-area-inset-bottom)); transform: none; flex-wrap: nowrap; gap: 6px; padding: 5px; border-radius: 12px; }
+  .hud .cmd-bar { left: max(78px, calc(env(safe-area-inset-left) + 70px)); right: max(8px, env(safe-area-inset-right)); bottom: max(6px, env(safe-area-inset-bottom)); transform: none; flex-wrap: nowrap; gap: 6px; padding: 5px; border-radius: 12px; }
   .cmd { flex: 1 1 0; min-width: 0; min-height: 48px; padding: 6px 8px; text-align: center; }
   .cmd .n.d { display: none; }
   .cmd .n { font-size: 10px; }
@@ -1006,12 +993,6 @@ body:not([data-screen="battle"]) .settings-panel { top: 58px; right: max(12px, e
   .work { padding: 12px 10px 16px; }
 }
 .map-scroll { width: 100%; }
-@media (max-width: 720px) {
-  .map-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 14px; }
-  .map-scroll .map-board { width: 760px; min-height: 380px; aspect-ratio: auto; margin: 0; }
-  .map-node { min-width: 0; }
-  .map-node .lbl { font-size: 14px; }
-}
 @media (max-width: 560px) {
   .base-top { flex-wrap: wrap; row-gap: 2px; }
   .base-top h1 { flex: 0 0 auto; }
@@ -1029,3 +1010,29 @@ body:not([data-screen="battle"]) .settings-panel { top: 58px; right: max(12px, e
 .train-foot .btn { min-height: 44px; }
 
 [data-screen="title"] .btn.ghost { color: var(--paper); border-color: rgba(243, 230, 200, 0.45); }
+
+/* ---------- Batch H3 / H4 ---------- */
+.map-inner { position: absolute; inset: 0; }
+@media (max-width: 720px) {
+  /* Phone: wide board that scrolls sideways (as in H2) so every node label has its own spot. */
+  .map-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 14px; }
+  .map-scroll .map-board { width: 960px; min-height: 0; height: 190px; aspect-ratio: auto; margin: 0; }
+  .map-scroll .map-inner { inset: 16px 34px 16px 24px; }
+  .map-node { min-width: 44px; min-height: 44px; justify-content: center; }
+  .map-node .dot { width: 32px; height: 32px; font-size: 14px; }
+  .map-node.boss .dot { width: 38px; height: 38px; font-size: 18px; }
+  /* Locked dots were nearly the same brown as the board, so their "?" floated with no dot. */
+  .map-node.locked { opacity: 0.8; }
+  .map-node.locked .dot { background: #4a3828; border-color: #a8895a; color: #f0dcb0; }
+  .map-node .lbl {
+    position: absolute; top: calc(100% + 1px); left: 50%; transform: translateX(-50%);
+    width: max-content; white-space: nowrap; font-size: 13px;
+  }
+  .map-node.lbl-above .lbl { top: auto; bottom: calc(100% + 1px); }
+  .map-node.lbl-left .lbl { top: 50%; left: auto; right: calc(100% + 3px); transform: translateY(-50%); }
+  .map-node.lbl-right .lbl { top: 50%; left: calc(100% + 3px); transform: translateY(-50%); }
+  .map-detail .advice { margin-top: 4px; padding: 4px 8px; line-height: 1.4; }
+  .workshop-map { margin-bottom: 6px; }
+  .work { padding-bottom: 28px; }
+  .work .panel { padding-bottom: 6px; }
+}
