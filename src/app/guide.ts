@@ -109,7 +109,7 @@ export function baseDock(c: Campaign, tab: string, screen: string, hintsOn: bool
       kicker: "下一步",
       text: tab === "furnace"
         ? "第一场的失败记录已经勾好。不用改参数，直接开炉。训完会播一段缩影，再出报表。"
-        : "下一步在训练炉。失败记录已经勾好，点上面的「训练炉」，直接开炉就行。",
+        : "下一步在训练炉。失败记录已经勾好，点上面剖面图的「训练炉」，直接开炉就行。",
       pulse: tab === "furnace" ? "[data-guide='train-go']" : "[data-guide='nav-furnace']",
     };
   }
@@ -119,7 +119,7 @@ export function baseDock(c: Campaign, tab: string, screen: string, hintsOn: bool
       kicker: "下一步",
       text: tab === "workshop"
         ? "用刚存下的剑鼠再打一场铁壳丘陵。看潮水还会不会撞在鼻尖上——以当场走位为准。"
-        : "模板已经在档案里。去「复制车间」出征铁壳丘陵·再战，看走位变了没有。",
+        : "模板已经在档案里。点剖面图的「出征」，再打一场铁壳丘陵·再战，看走位变了没有。",
       pulse: tab === "workshop" ? "[data-guide='sortie']" : "[data-guide='nav-workshop']",
     };
   }
@@ -129,7 +129,7 @@ export function baseDock(c: Campaign, tab: string, screen: string, hintsOn: bool
       kicker: "战役地图",
       text: tab === "workshop"
         ? "三条岔路开了：活捉、拦截、混编。任意通关两处，才会打开下一层。出征前看一眼名单里是不是带着刚训的模板。"
-        : "三条岔路已经写在复制车间的地图上。任意通关两处，下一层才会打开。",
+        : "三条岔路已经写在「出征」页的地图上。任意通关两处，下一层才会打开。",
       pulse: tab === "workshop" ? "[data-guide='map']" : "[data-guide='nav-workshop']",
     };
   }
@@ -158,7 +158,7 @@ export function baseDock(c: Campaign, tab: string, screen: string, hintsOn: bool
     return {
       id: "workshop-deploy",
       kicker: "出征名单",
-      text: "一场最多带几份档案模板，不够的职业用库存原模补。奶酪不够就少带一点。选好地图再出征。",
+      text: "一场最多带几份档案模板，不够的职业用库存原模补。奶酪不够就少带一点。先在地图上选关，再配兵出征。",
     };
   }
   if (c.flags.firstBattleDone && !hasSeen(c, "autosave") && phase >= 1 && phase < 4) {
@@ -373,7 +373,7 @@ export const RECAP_SECTIONS: { k: string; lines: string[] }[] = [
   {
     k: "再往后",
     lines: [
-      "复制车间里有战役地图。再战胜利后分出三条岔路，任意通关两处打开下一层。",
+      "「出征」页顶部就是战役地图。再战胜利后分出三条岔路，任意通关两处打开下一层。",
       "孢子哨塔和母后巢穴需要针对性训练：先打一场收集样本（输了也算），再回炉专训，验证场不够就先升级设施。",
       "进度会自动保存。这些提示可以随时关掉，也可以再打开看一遍。",
     ],

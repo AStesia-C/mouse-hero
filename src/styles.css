@@ -327,23 +327,16 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
 .res { display: flex; gap: 14px; font-size: 14px; color: var(--paper-2); }
 .res b { color: var(--cheese); font-weight: 700; }
 
-.base-body { display: grid; grid-template-columns: 200px 1fr; min-height: 0; }
-.nav {
-  padding: 12px;
-  border-right: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.nav button, .tab {
+.base-body { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: hidden; }
+.tab {
   text-align: left;
   padding: 10px 12px;
   border-radius: 10px;
   color: var(--paper-2);
   border: 1px solid transparent;
 }
-.nav button:hover, .tab:hover { background: rgba(243, 230, 200, 0.06); }
-.nav button.active, .tab.active {
+.tab:hover { background: rgba(243, 230, 200, 0.06); }
+.tab.active {
   background: rgba(240, 192, 64, 0.12);
   border-color: var(--line);
   color: var(--cheese);
@@ -456,8 +449,7 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
 .hidden { display: none !important; }
 
 @media (max-width: 860px) {
-  .base-body { grid-template-columns: 1fr; }
-  .nav { flex-direction: row; overflow: auto; border-right: none; border-bottom: 1px solid var(--line); }
+  .base-body { display: block; }
   .report-grid { grid-template-columns: 1fr; }
   .slots { grid-template-columns: 1fr 1fr; }
   .cmd-bar { left: 16px; right: 16px; transform: none; flex-wrap: wrap; }
@@ -523,7 +515,6 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
 
 /* ---------- Phase 2: burrow cross-section, facilities, bestiary, affixes ---------- */
 .base { display: flex; flex-direction: column; }
-.base-body { flex: 1; }
 .base-note {
   margin: 6px 18px 0; padding: 6px 12px; border-radius: 8px; font-size: 13px;
   background: rgba(240, 192, 64, 0.12); color: var(--cheese); border: 1px solid var(--line);
@@ -559,7 +550,8 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
 }
 .room:hover { border-color: var(--brass); background: rgba(40, 28, 18, 0.7); }
 .room.here { border-color: var(--cheese); box-shadow: 0 0 0 1px rgba(240, 192, 64, 0.4), 0 0 18px rgba(240, 192, 64, 0.15); }
-.room-label { display: flex; justify-content: space-between; align-items: center; padding: 5px 8px; font-size: 12px; color: var(--paper-2); }
+.room-label { display: flex; justify-content: space-between; align-items: center; padding: 5px 6px; font-size: 11.5px; color: var(--paper-2); gap: 4px; }
+.room-label > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pips { display: inline-flex; gap: 3px; }
 .pips i { width: 7px; height: 7px; border-radius: 50%; background: rgba(243, 230, 200, 0.18); display: inline-block; }
 .pips i.on { background: var(--cheese); box-shadow: 0 0 6px rgba(240, 192, 64, 0.6); }
@@ -921,3 +913,69 @@ body[data-screen="report"] .settings-panel, body[data-screen="debrief"] .setting
 /* Batch G3: challenge wall */
 .beast-grid.wall .beast.done { border-color: rgba(224, 160, 32, 0.7); background: linear-gradient(90deg, rgba(255, 220, 100, 0.22), rgba(255, 255, 255, 0.3)); }
 .beast-grid.wall .bar { background: rgba(60, 40, 20, 0.15); }
+
+
+/* ---------- UI cleanup H: single nav, folds, sortie bar ---------- */
+.page-tabs {
+  display: flex; gap: 6px; margin: 0 0 12px; padding: 0;
+}
+.page-tabs button {
+  font: inherit; font-size: 13.5px; padding: 7px 14px; border-radius: 999px;
+  border: 1px solid rgba(42, 28, 20, 0.18); background: rgba(255,255,255,0.35);
+  color: var(--ink-soft); cursor: pointer;
+}
+.page-tabs button.active {
+  background: #b9853a; color: #fff8ea; border-color: #b9853a; font-weight: 600;
+}
+.note-fold {
+  margin: 0 0 12px; padding: 8px 12px; border-radius: 10px;
+  background: rgba(255,255,255,0.22); border: 1px solid rgba(42, 28, 20, 0.12);
+  color: var(--ink-soft); font-size: 13.5px; line-height: 1.55;
+}
+.note-fold > summary {
+  cursor: pointer; list-style: none; color: var(--ink); font-weight: 500;
+}
+.note-fold > summary::-webkit-details-marker { display: none; }
+.note-fold > summary::after { content: " · 说明"; color: var(--brass-dark); font-weight: 400; font-size: 12.5px; }
+.note-fold[open] > summary::after { content: " · 收起"; }
+.note-fold .note { margin: 8px 0 0; }
+.panel-wrap .panel { margin-top: 0; }
+.deploy-pick .post-select {
+  font: inherit; font-size: 12.5px; padding: 5px 8px; border-radius: 8px;
+  border: 1px solid rgba(120, 90, 50, 0.35); background: rgba(255, 250, 238, 0.85);
+  color: #5a4630; min-height: 32px; max-width: 100%;
+}
+.deploy-row-main {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.deploy-row-main .meta { margin-top: 2px; }
+.sortie-bar {
+  position: sticky; bottom: 4px; z-index: 4;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 14px; padding: 12px 14px;
+  border-radius: 12px; border: 1px solid rgba(120, 90, 50, 0.35);
+  background: linear-gradient(180deg, #f6ecd4, #e8d4a8);
+  box-shadow: 0 -6px 18px rgba(42, 28, 20, 0.12);
+}
+.sortie-bar .sum { font-size: 14px; color: var(--ink); }
+.sortie-bar .btn { min-height: 44px; padding: 10px 18px; font-size: 15px; }
+.workshop-map { margin-bottom: 12px; }
+.workshop-section { margin: 14px 0 6px; font-size: 16px; }
+.debrief-more {
+  margin: 10px 0 4px; padding: 8px 12px; border-radius: 10px;
+  background: rgba(255,255,255,0.35); border: 1px solid rgba(42, 28, 20, 0.12);
+  font-size: 13.5px; line-height: 1.55; color: var(--ink-soft);
+}
+.debrief-more > summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+.debrief-more[open] > summary { margin-bottom: 8px; }
+.debrief-more .note, .debrief-more .aff-debrief, .debrief-more .vet-debrief,
+.debrief-more .tide-debrief, .debrief-more .advice { margin: 6px 0; }
+.report-notes details.note-fold { margin-top: 8px; }
+.captain-box .meta { font-size: 12.5px; }
+@media (max-width: 720px) {
+  .burrow { height: 110px; }
+  .room-label { font-size: 10.5px; padding: 4px 4px; }
+  .pips i { width: 5px; height: 5px; }
+  .sortie-bar { flex-direction: column; align-items: stretch; }
+  .sortie-bar .btn { width: 100%; }
+}
