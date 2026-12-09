@@ -1011,28 +1011,59 @@ body:not([data-screen="battle"]) .settings-panel { top: 58px; right: max(12px, e
 
 [data-screen="title"] .btn.ghost { color: var(--paper); border-color: rgba(243, 230, 200, 0.45); }
 
-/* ---------- Batch H3 / H4 ---------- */
+/* ---------- Batch H3 / H4 / H5 ---------- */
 .map-inner { position: absolute; inset: 0; }
+.map-scroll-wrap { position: relative; }
+.map-edge { display: none; }
+.map-line-shade { display: none; }
+.nowrap { white-space: nowrap; }
 @media (max-width: 720px) {
-  /* Phone: wide board that scrolls sideways (as in H2) so every node label has its own spot. */
+  /* Phone: wide board (1000×210) that scrolls sideways; every label sits just above or below its own dot,
+     never on a tunnel and never between two nodes. Dots are 26px so the vertical gaps fit a 13px label;
+     the 44px button keeps the tap target. */
   .map-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 14px; }
-  .map-scroll .map-board { width: 960px; min-height: 0; height: 190px; aspect-ratio: auto; margin: 0; }
-  .map-scroll .map-inner { inset: 16px 34px 16px 24px; }
+  .map-scroll .map-board { width: 900px; min-height: 0; height: 196px; aspect-ratio: auto; margin: 0; }
+  .map-scroll .map-inner { inset: 18px 10px 4px 8px; }
   .map-node { min-width: 44px; min-height: 44px; justify-content: center; }
-  .map-node .dot { width: 32px; height: 32px; font-size: 14px; }
-  .map-node.boss .dot { width: 38px; height: 38px; font-size: 18px; }
+  .map-node .dot { width: 26px; height: 26px; font-size: 13px; }
+  .map-node.boss .dot { width: 32px; height: 32px; font-size: 16px; }
   /* Locked dots were nearly the same brown as the board, so their "?" floated with no dot. */
   .map-node.locked { opacity: 0.8; }
   .map-node.locked .dot { background: #4a3828; border-color: #a8895a; color: #f0dcb0; }
   .map-node .lbl {
-    position: absolute; top: calc(100% + 1px); left: 50%; transform: translateX(-50%);
-    width: max-content; white-space: nowrap; font-size: 13px;
+    position: absolute; top: calc(50% + 16px); left: 50%; transform: translateX(-50%);
+    width: max-content; white-space: nowrap; font-size: 12px; line-height: 15px;
   }
-  .map-node.lbl-above .lbl { top: auto; bottom: calc(100% + 1px); }
-  .map-node.lbl-left .lbl { top: 50%; left: auto; right: calc(100% + 3px); transform: translateY(-50%); }
-  .map-node.lbl-right .lbl { top: 50%; left: calc(100% + 3px); transform: translateY(-50%); }
+  .map-node.boss .lbl { top: calc(50% + 19px); }
+  .map-node.lbl-above .lbl { top: auto; bottom: calc(50% + 16px); }
+  .map-node.boss.lbl-above .lbl { bottom: calc(50% + 19px); }
+  /* Edge hint: dark fade into the board colour plus a chevron, only on the side that has more map. */
+  .map-edge {
+    display: none; position: absolute; top: 1px; bottom: 1px; width: 22px; z-index: 2;
+    place-items: center; pointer-events: none;
+    font-size: 26px; line-height: 1; color: #f0dcb0; text-shadow: 0 1px 2px #000;
+  }
+  .map-edge.right { right: 1px; border-radius: 0 13px 13px 0; background: linear-gradient(90deg, rgba(27, 19, 14, 0), rgba(27, 19, 14, 0.92) 70%); }
+  .map-edge.left { left: 1px; border-radius: 13px 0 0 13px; background: linear-gradient(270deg, rgba(27, 19, 14, 0), rgba(27, 19, 14, 0.92) 70%); }
+  .map-scroll-wrap.more-right .map-edge.right, .map-scroll-wrap.more-left .map-edge.left { display: grid; }
+  /* Chevron sits in the top corner, off the main road. */
+  .map-edge { align-items: start; padding-top: 6px; }
+  .map-line-shade {
+    display: block; position: absolute; top: -20px; bottom: -8px; width: 48px; pointer-events: none;
+  }
+  .map-line-shade.right { background: linear-gradient(90deg, rgba(30, 21, 15, 0), rgba(30, 21, 15, 1) 78%); }
+  .map-line-shade.left { background: linear-gradient(270deg, rgba(30, 21, 15, 0), rgba(30, 21, 15, 1) 78%); }
+  .map-scroll-wrap:not(.more-right) .map-line-shade.right, .map-scroll-wrap:not(.more-left) .map-line-shade.left { display: none; }
   .map-detail .advice { margin-top: 4px; padding: 4px 8px; line-height: 1.4; }
   .workshop-map { margin-bottom: 6px; }
-  .work { padding-bottom: 28px; }
-  .work .panel { padding-bottom: 6px; }
+  .work { padding-top: 4px; padding-bottom: 28px; padding-left: 4px; padding-right: 4px; }
+  .work .panel { padding-bottom: 6px; padding-left: 6px; padding-right: 6px; }
+  /* Deploy rows: keep name above controls, but tighter vertical padding and gaps so that, scrolled to the
+     bottom, the first visible row still shows its name. */
+  .list-item.deploy-pick { padding: 4px 10px; }
+  .deploy-pick .deploy-row-main { row-gap: 3px; }
+  .list:has(> .deploy-pick) { gap: 6px; }
+  .choices .choice { max-width: 100%; min-width: 0; }
+  .choices .choice .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .choices .choice.add-choice { max-width: 220px; }
 }

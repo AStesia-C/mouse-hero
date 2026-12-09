@@ -2040,20 +2040,52 @@ export class GameApp {
     map.setAttribute("data-guide", "map");
     map.classList.add("workshop-map");
     box.append(map);
-    // Narrow screens: the map scrolls sideways; bring the selected node into view.
+    // Narrow screens: the map scrolls sideways. Keep the selected node in view, and prefer a scroll offset
+    // where neither visible edge cuts through a dot or a label (lines fade out at the edges instead).
     requestAnimationFrame(() => {
       const sc = map.classList.contains("map-scroll") ? map : map.querySelector<HTMLElement>(".map-scroll");
       const sel = map.querySelector<HTMLElement>(".map-node.sel");
-      if (sc && sel && sc.scrollWidth > sc.clientWidth + 2) {
-        // Only scroll when the selected node (plus room for its label) is off-screen; keep the left edge otherwise.
-        // Room for the label, which is centred on the node and can be wider than the 44px button.
-        const lbl = sel.querySelector<HTMLElement>(".lbl");
-        const margin = Math.max(8, ((lbl?.offsetWidth ?? 0) - sel.offsetWidth) / 2 + 8);
-        const left = sel.offsetLeft - margin;
-        const right = sel.offsetLeft + sel.offsetWidth + margin;
-        if (right > sc.scrollLeft + sc.clientWidth) sc.scrollLeft = right - sc.clientWidth;
-        if (left < sc.scrollLeft) sc.scrollLeft = Math.max(0, left);
+      if (!sc || sc.scrollWidth <= sc.clientWidth + 2) return;
+      const sr = sc.getBoundingClientRect();
+      const toContent = (r: DOMRect) => ({ l: r.left - sr.left + sc.scrollLeft, r: r.right - sr.left + sc.scrollLeft });
+      const boxes: { l: number; r: number }[] = [];
+      for (const n of map.querySelectorAll<HTMLElement>(".map-node")) {
+        for (const part of [n.querySelector<HTMLElement>(".dot"), n.querySelector<HTMLElement>(".lbl")]) {
+          if (part) boxes.push(toContent(part.getBoundingClientRect()));
+        }
       }
+      const pad = 6;
+      const edgeOk = (e: number) => boxes.every((b) => e <= b.l - pad || e >= b.r + pad);
+      const vw = sc.clientWidth;
+      const max = sc.scrollWidth - vw;
+      const safe = (s: number) => edgeOk(s) && edgeOk(s + vw);
+      let want = sc.scrollLeft;
+      if (sel) {
+        const parts = [sel.querySelector<HTMLElement>(".dot"), sel.querySelector<HTMLElement>(".lbl")].filter((x): x is HTMLElement => !!x);
+        const sb = parts.map((x) => toContent(x.getBoundingClientRect()));
+        const left = Math.min(...sb.map((b) => b.l)) - pad;
+        const right = Math.max(...sb.map((b) => b.r)) + pad;
+        if (right > want + vw) want = right - vw;
+        if (left < want) want = Math.max(0, left);
+      }
+      want = Math.min(max, Math.max(0, want));
+      if (!safe(want)) {
+        let best: number | null = null;
+        for (let s = 0; s <= max; s += 1) {
+          if (!safe(s)) continue;
+          if (sel) {
+            const parts = [sel.querySelector<HTMLElement>(".dot"), sel.querySelector<HTMLElement>(".lbl")].filter((x): x is HTMLElement => !!x);
+            const sb = parts.map((x) => toContent(x.getBoundingClientRect()));
+            const left = Math.min(...sb.map((b) => b.l));
+            const right = Math.max(...sb.map((b) => b.r));
+            if (left < s || right > s + vw) continue;
+          }
+          if (best === null || Math.abs(s - want) < Math.abs(best - want)) best = s;
+        }
+        if (best !== null) want = best;
+      }
+      sc.scrollLeft = want;
+      sc.dispatchEvent(new Event("scroll"));
     });
 
     const carry = this.deployPicks.map((p) => findTemplate(c, p.templateId)).filter((x): x is Template => !!x);
@@ -2123,10 +2155,13 @@ export class GameApp {
         return x && x.origin !== "stock";
       }).length;
       if (archived && usedArchived >= maxTemplates(c)) continue;
-      addRow.append(choice(`加入 ${t.name}`, "", false, () => {
+      const add = choice(`加入 ${t.name}`, "", false, () => {
         this.deployPicks.push({ templateId: t.id, count: t.role === "sword" ? 200 : 60 });
         this.showBase();
-      }));
+      });
+      add.classList.add("add-choice");
+      add.title = `加入 ${t.name}`;
+      addRow.append(add);
     }
     if (addRow.childNodes.length) box.append(addRow);
 

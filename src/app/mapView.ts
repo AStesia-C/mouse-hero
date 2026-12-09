@@ -38,12 +38,11 @@ export function rareSummary(stage: StageDef): string {
 }
 
 /** Phone map: label side per node, chosen so no label overlaps a dot or another label on the 960px board. */
-const PHONE_LBL_SIDE: Record<string, "above" | "left" | "right"> = {
-  "catch-pasture": "above",
-  "bomb-greenhouse": "above",
-  "west-road": "left",
-  "ant-pass": "left",
+const PHONE_LBL_SIDE: Record<string, "above"> = {
+  "gold-hunt": "above",
 };
+
+const SHADE_W = 48;
 
 export interface MapCallbacks {
   selected: string;
@@ -76,6 +75,11 @@ export function campaignMap(c: Campaign, cb: MapCallbacks): HTMLElement {
     svg.append(line);
   }
   inner.append(svg);
+  // Phone: shades pinned to the visible left/right edge sit above the tunnels but below the nodes,
+  // so a tunnel that runs off the edge fades out instead of ending as a cut stub.
+  const shadeL = el("span", { class: "map-line-shade left", "aria-hidden": "true" });
+  const shadeR = el("span", { class: "map-line-shade right", "aria-hidden": "true" });
+  inner.append(shadeL, shadeR);
 
   for (const n of CAMPAIGN) {
     const stage = getStage(n.id);
@@ -91,7 +95,51 @@ export function campaignMap(c: Campaign, cb: MapCallbacks): HTMLElement {
     inner.append(node);
   }
   const sc = el("div", { class: "map-scroll hit" }, board);
-  return sc;
+  // Phone: edge fades + chevrons hint that the wide board scrolls sideways.
+  const wrap = el("div", { class: "map-scroll-wrap" }, sc,
+    el("span", { class: "map-edge left", "aria-hidden": "true", text: "‹" }),
+    el("span", { class: "map-edge right", "aria-hidden": "true", text: "›" }),
+  );
+  const update = () => {
+    const max = sc.scrollWidth - sc.clientWidth;
+    wrap.classList.toggle("more-left", sc.scrollLeft > 4);
+    wrap.classList.toggle("more-right", sc.scrollLeft < max - 4);
+    // shades are positioned in board pixels; the inner box is inset, so convert from scroll coords
+    const off = inner.getBoundingClientRect().left - board.getBoundingClientRect().left;
+    shadeL.style.left = `${sc.scrollLeft - off}px`;
+    shadeR.style.left = `${sc.scrollLeft + sc.clientWidth - off - SHADE_W}px`;
+  };
+  sc.addEventListener("scroll", update, { passive: true });
+  requestAnimationFrame(update);
+  // Phone: after the player stops swiping, if a visible edge cuts through a dot or label, ease to the
+  // nearest offset where both edges fall in a gap. Not applied while the finger is moving.
+  let settle: number | undefined;
+  const settleEdges = () => {
+    if (!matchMedia("(max-width: 720px)").matches) return;
+    const vw = sc.clientWidth;
+    const max = sc.scrollWidth - vw;
+    if (max <= 2) return;
+    const sr = sc.getBoundingClientRect();
+    const boxes = [...inner.querySelectorAll<HTMLElement>(".map-node .dot, .map-node .lbl")].map((e) => {
+      const r = e.getBoundingClientRect();
+      return { l: r.left - sr.left + sc.scrollLeft, r: r.right - sr.left + sc.scrollLeft };
+    });
+    const pad = 6;
+    const edgeOk = (e: number) => boxes.every((b) => e <= b.l - pad || e >= b.r + pad);
+    const safe = (s: number) => edgeOk(s) && edgeOk(s + vw);
+    const cur = sc.scrollLeft;
+    if (safe(cur)) return;
+    let best: number | null = null;
+    for (let s = 0; s <= max; s += 1) {
+      if (safe(s) && (best === null || Math.abs(s - cur) < Math.abs(best - cur))) best = s;
+    }
+    if (best !== null) sc.scrollTo({ left: best, behavior: "smooth" });
+  };
+  sc.addEventListener("scroll", () => {
+    window.clearTimeout(settle);
+    settle = window.setTimeout(settleEdges, 160);
+  }, { passive: true });
+  return wrap;
 }
 
 export function nodeDetail(c: Campaign, id: string, deploy: Template[] = []): { el: HTMLElement; open: boolean; stage: StageDef } {
@@ -117,7 +165,7 @@ export function nodeDetail(c: Campaign, id: string, deploy: Template[] = []): { 
   const parts: (HTMLElement | null)[] = [
     done ? el("div", { class: "mode", text: "已通关" }) : null,
     el("h3", { text: stage.name }),
-    el("p", { class: "meta", text: `目标：${stage.objective}　·　时限 ${stage.timeLimit} 秒` }),
+    el("p", { class: "meta" }, `目标：${stage.objective}`, el("wbr"), el("span", { class: "nowrap", text: `　·　时限 ${stage.timeLimit} 秒` })),
     el("p", { class: "meta", text: `敌情：${enemySummary(stage)}` }),
     terrain.length ? el("p", { class: "meta", text: `地形：${terrain.join("；")}` }) : null,
     rareSummary(stage) ? el("p", { class: "meta rare", text: rareSummary(stage) }) : null,
