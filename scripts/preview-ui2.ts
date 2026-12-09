@@ -1,7 +1,7 @@
-// Batch H2 previews: desktop 1280x800 + phone portrait 390x844 for all base tabs, battle, title.
+// Batch H2/H3 previews: desktop 1280x800 + phone portrait 390x844 for all base tabs, battle, title.
 import { mkdirSync } from "node:fs";
 import puppeteer from "puppeteer-core";
-const OUT = process.argv[2] || "/workspace/mouse-hero/preview/ui-after2";
+const OUT = process.argv[2] || "/workspace/mouse-hero/preview/ui-after4";
 const PORT = process.argv[3] || "5173";
 mkdirSync(OUT, { recursive: true });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -36,7 +36,7 @@ async function main() {
     await sleep(300);
     const sc = async () => page.evaluate(() => { for (const sel of [".work", ".base-body"]) { const w = document.querySelector(sel) as HTMLElement | null; if (w) w.scrollTop = w.scrollHeight; } });
     await sc();
-    await sleep(300);
+    await sleep(1500);
     await shot(`${tag}-workshop-roster`);
     // scroll furnace to bottom to see sticky button
     await dbg("base", "furnace");
@@ -48,6 +48,16 @@ async function main() {
     await dbg("stage", "iron-hill-rematch");
     await sleep(3000);
     await shot(`${tag}-battle`);
+    // debrief: retreat from the battle
+    await page.evaluate(`(() => { const b = [...document.querySelectorAll("button")].find((x) => /提前收兵|收兵/.test(x.textContent || "")); if (b) b.click(); })()`);
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      const text = String(await page.evaluate(`document.querySelector(".modal h2, .finale-big")?.textContent || ""`));
+      if (text.includes("战报")) break;
+      if (text.includes("收兵")) await page.evaluate(`(() => { const f = document.querySelector(".finale"); if (f) f.click(); })()`);
+    }
+    await sleep(400);
+    await shot(`${tag}-debrief`);
   }
   await browser.close();
   console.log(errors.length ? errors.join("\n") : "no page errors");
