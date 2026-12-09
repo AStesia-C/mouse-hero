@@ -1088,7 +1088,7 @@ export class GameApp {
             el("div", { text: `×${s.count}` }),
           ),
         )
-      : [el("p", { class: "note", text: "库里还没有样本。先出征，把咬过的、失败的、活捉的带回来。" })];
+      : [el("p", { class: "note", text: "库里还没有样本。" })];
     return el("div", { class: "panel" },
       el("h3", { text: "样本库" }),
       el("div", { class: "list" }, ...items),
@@ -1613,7 +1613,7 @@ export class GameApp {
   private rosterBlock(): HTMLElement {
     const c = this.campaign;
     const wrap = el("div", { class: "roster" }, el("h3", { style: "font-size:18px", text: `老兵名册 ${c.veterans.length}/${MAX_VETERANS}` }));
-    if (!c.veterans.length) wrap.append(el("p", { class: "note", text: "还没有。一场里击杀、破壳或捕获远超同伴、并且活着回来的那一只，会被记下来。" }));
+    if (!c.veterans.length) wrap.append(el("p", { class: "note", text: "还没有。" }));
     const card = (v: Veteran) => el("div", { class: `vet${v.alive ? "" : " fallen"}` },
       el("b", { text: `「${v.title}」` }),
       el("span", { class: "meta", text: ` ${ROLE_LABEL[v.role]} · ${v.templateName || "未知模板"} · 起于${v.origin} · ${v.battles} 场 · 击杀 ${v.kills} · 破壳 ${v.cracks} · 捕获 ${v.caps} · 侧后 ${v.rear} 口` }),
@@ -1835,8 +1835,7 @@ export class GameApp {
     }
     wrap.append(grid);
     const found = SYNERGIES.filter((x) => c.combos[x.id]);
-    wrap.append(el("h3", { style: "font-size:18px;margin-top:16px", text: `词条组合 ${found.length} / ${SYNERGIES.length}` }),
-      el("p", { class: "note", text: "两条词条同时长在一份模板上、并且在实战里真的触发过，才算发现。" }));
+    wrap.append(el("h3", { style: "font-size:18px;margin-top:16px", text: `词条组合 ${found.length} / ${SYNERGIES.length}` }));
     const g2 = el("div", { class: "beast-grid" });
     for (const x of SYNERGIES) {
       const r = c.combos[x.id];

@@ -1027,3 +1027,5 @@ body:not([data-screen="battle"]) .settings-panel { top: 58px; right: max(12px, e
   .foot-bar { margin: 0 10px 8px; }
 }
 .train-foot .btn { min-height: 44px; }
+
+[data-screen="title"] .btn.ghost { color: var(--paper); border-color: rgba(243, 230, 200, 0.45); }
