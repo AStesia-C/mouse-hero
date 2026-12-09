@@ -82,7 +82,6 @@ import {
   stageAdvice,
   stepsEl,
   stillInFirstLoop,
-  trainedOnText,
 } from "./guide";
 import {
   FACILITIES,
@@ -121,7 +120,7 @@ import { sfx, loadSettings, saveSettings, type Settings } from "../audio/sfx";
 import type { EnemyKind } from "../sim/types";
 import type { WorkerDone, WorkerError, WorkerProgress, WorkerTrainRequest } from "../workers/trainWorker";
 
-/** QA panels and hooks only with ?debug in the URL. */
+/** QA hooks only with ?debug in the URL (no debug panel is rendered). */
 const DEBUG = new URLSearchParams(window.location.search).has("debug");
 
 type Screen =
@@ -271,9 +270,8 @@ export class GameApp {
         });
         row.append(fresh);
       }
-      const soft = saved ? null : el("p", { class: "title-soft", text: "第一场几乎会输。那不是故障。" });
       // A protected (unreadable) save must be dealt with before anything can autosave.
-      return el("div", { class: "overlay" }, brand, this.saveAlert(), saveLocked() ? null : row, saveLocked() ? null : soft);
+      return el("div", { class: "overlay" }, brand, this.saveAlert(), saveLocked() ? null : row);
     });
   }
 
@@ -512,12 +510,6 @@ export class GameApp {
       hud.append(cmds);
 
 
-      if (DEBUG) {
-        hud.append(el("details", { class: "debug hit" },
-          el("summary", { text: "调试面板" }),
-          el("pre", { text: this.debugText(sim) }),
-        ));
-      }
       if (this.battleBeat >= 2) pulse(hud, "[data-guide='cmd-retreat']");
       else if (this.awaitingNet) pulse(hud, "[data-guide='cmd-netFocus']");
       return hud;
@@ -562,8 +554,6 @@ export class GameApp {
         log.append(d);
       }
     }
-    const dbg = DEBUG ? root.querySelector(".debug[open] pre") : null;
-    if (dbg) dbg.textContent = this.debugText(sim);
     const coach = root.querySelector(".coach");
     if (coach && this.coach) coach.textContent = this.coach;
     const bossEl = root.querySelector<HTMLElement>("[data-hud=boss]");
@@ -1573,8 +1563,6 @@ export class GameApp {
           el("div", { class: "name", text: cur.name }),
           el("div", { class: "meta", text: `${ROLE_LABEL[cur.role]} · 第 ${cur.generation} 代${cur.fusedFrom ? " · 融合体" : ""}` }),
         );
-        const trained = trainedOnText(cur);
-        if (trained) card.append(el("div", { class: "meta", text: trained }));
         if (cur.mutations.length) {
           const chips = el("div", { class: "chips" });
           for (const m of cur.mutations) chips.append(el("span", { class: `chip ${m.kind}`, title: AFFIX_BY_ID[m.id]?.blurb ?? m.blurb, text: m.name }));
@@ -1720,7 +1708,7 @@ export class GameApp {
             this.showBase();
           }, "small ghost");
           b.disabled = !canUpgrade(c, f.id);
-          fork.append(el("div", { class: "fork-opt" }, b, el("p", { class: "meta", text: `2 级：${def.levels[0]}；3 级：${def.levels[1]}` })));
+          fork.append(el("div", { class: "fork-opt" }, b, el("p", { class: "meta", text: def.levels[0]! })));
         }
         card.append(el("p", { class: "meta", text: `升到 2 级（奶酪 ${cost.cheese} · 生物质 ${cost.biomass}），二选一：` }), fork);
       } else if (cost) {
@@ -1752,7 +1740,7 @@ export class GameApp {
       const e = c.bestiary[k];
       const def = ENEMY_DEFS[k];
       if (!e || e.seen === 0) {
-        grid.append(el("div", { class: "beast unknown" }, el("b", { text: "？？？" }), el("p", { class: "meta", text: "尚未遭遇" })));
+        grid.append(el("div", { class: "beast unknown" }, el("b", { text: "？？？" })));
         continue;
       }
       const card = el("div", { class: "beast" },
@@ -1760,20 +1748,12 @@ export class GameApp {
           el("img", { src: this.enemyIcon(k), alt: "" }),
           el("b", { text: ENEMY_LABEL[k] }),
         ),
-        el("p", { class: "meta", text: def.blurb }),
-        el("p", { text: `见过 ${e.seen} · 打倒 ${e.killed} · 活捉 ${e.captured}${e.firstStage ? `　初遇：${e.firstStage}` : ""}` }),
+        el("p", { text: `见过 ${e.seen} · 打倒 ${e.killed} · 活捉 ${e.captured}` }),
       );
-      if (def.rareName) {
-        const rareLine = k === "queen"
-          ? (e.rareCaptured > 0 ? `已拾到「${def.rareName}」${e.rareCaptured} 片。${def.rareNote ?? ""}` : "击倒母后会掉下一片甲。")
-          : e.rareSeen > 0
-            ? `稀有变种「${def.rareName}」：见过 ${e.rareSeen}，活捉 ${e.rareCaptured}。${def.rareNote ?? ""}`
-            : "据说存在稀有变种，还没见过。";
-        card.append(el("p", { class: `rare-line${e.rareCaptured > 0 ? " got" : ""}`, text: rareLine }));
+      if (def.rareName && (e.rareSeen > 0 || e.rareCaptured > 0)) {
+        card.append(el("p", { class: `rare-line${e.rareCaptured > 0 ? " got" : ""}`, text: `稀有「${def.rareName}」见过 ${e.rareSeen} · 活捉 ${e.rareCaptured}` }));
       }
-      card.append(dissected(e, k)
-        ? el("p", { class: "dissect", text: def.dissect })
-        : el("p", { class: "meta locked", text: k === "tower" ? "拆掉一座，就能写解剖备忘。" : k === "queen" ? "击倒它，才能写解剖备忘。" : "活捉一只，才能写解剖备忘。" }));
+      if (dissected(e, k)) card.append(el("p", { class: "dissect", text: def.dissect.replace(/^解剖备忘：/, "") }));
       grid.append(card);
     }
     box.append(grid);
@@ -1829,9 +1809,8 @@ export class GameApp {
       const r = c.eliteBook[id];
       grid.append(r
         ? el("div", { class: "beast" }, el("b", { text: `「${d.name}」`, style: `color:#${d.color.toString(16).padStart(6, "0")};text-shadow:0 1px 1px #0006` }),
-            el("p", { class: "meta", text: d.how }), el("p", { text: `出现 ${r.seen} · 倒下 ${r.killed}${r.first ? `　初遇：${r.first}` : ""}` }),
-            el("p", { class: "dissect", text: d.counter }))
-        : el("div", { class: "beast unknown" }, el("b", { text: "？？？" }), el("p", { class: "meta", text: "尚未遭遇" })));
+            el("p", { text: `出现 ${r.seen} · 倒下 ${r.killed}` }))
+        : el("div", { class: "beast unknown" }, el("b", { text: "？？？" })));
     }
     wrap.append(grid);
     const found = SYNERGIES.filter((x) => c.combos[x.id]);
@@ -1842,8 +1821,8 @@ export class GameApp {
       g2.append(r
         ? el("div", { class: "beast" }, el("b", { text: `「${x.name}」${x.kind === "bad" ? "（坏组合）" : ""}` }),
             el("p", { class: "meta", text: `${AFFIX_BY_ID[x.pair[0]]?.name ?? x.pair[0]} + ${AFFIX_BY_ID[x.pair[1]]?.name ?? x.pair[1]}` }),
-            el("p", { text: x.blurb }), el("p", { class: "meta", text: `实战触发 ${r.fired} 次　初见：${r.first}` }))
-        : el("div", { class: "beast unknown" }, el("b", { text: "？？？" }), el("p", { class: "meta", text: "还没在实战里触发过" })));
+            el("p", { text: x.blurb }), el("p", { class: "meta", text: `实战触发 ${r.fired} 次` }))
+        : el("div", { class: "beast unknown" }, el("b", { text: "？？？" })));
     }
     wrap.append(g2);
     return wrap;
@@ -2066,7 +2045,14 @@ export class GameApp {
       const sc = map.classList.contains("map-scroll") ? map : map.querySelector<HTMLElement>(".map-scroll");
       const sel = map.querySelector<HTMLElement>(".map-node.sel");
       if (sc && sel && sc.scrollWidth > sc.clientWidth + 2) {
-        sc.scrollLeft = sel.offsetLeft + sel.offsetWidth / 2 - sc.clientWidth / 2;
+        // Only scroll when the selected node (plus room for its label) is off-screen; keep the left edge otherwise.
+        // Room for the label, which is centred on the node and can be wider than the 44px button.
+        const lbl = sel.querySelector<HTMLElement>(".lbl");
+        const margin = Math.max(8, ((lbl?.offsetWidth ?? 0) - sel.offsetWidth) / 2 + 8);
+        const left = sel.offsetLeft - margin;
+        const right = sel.offsetLeft + sel.offsetWidth + margin;
+        if (right > sc.scrollLeft + sc.clientWidth) sc.scrollLeft = right - sc.clientWidth;
+        if (left < sc.scrollLeft) sc.scrollLeft = Math.max(0, left);
       }
     });
 
@@ -2289,10 +2275,6 @@ export class GameApp {
     return time;
   }
 
-  private debugText(sim: BattleSim): string {
-    const s = sim.stats;
-    return `t=${s.time.toFixed(1)}  outcome=${sim.outcome}\nmice=${s.miceAlive}/${s.miceStart}  enemies=${s.enemiesAlive}\nfront=${s.frontHits}  rear=${s.rearHits}\nnets=${s.netsLanded}  poisonDeaths=${s.poisonDeaths}\nscatterCd=${sim.scatterCd.toFixed(1)} netCd=${sim.netCd.toFixed(1)}`;
-  }
 
   private onKey(e: KeyboardEvent): void {
     if (e.key === "m" || e.key === "M") {
