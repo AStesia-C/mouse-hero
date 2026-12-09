@@ -449,7 +449,6 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
 .hidden { display: none !important; }
 
 @media (max-width: 860px) {
-  .base-body { display: block; }
   .report-grid { grid-template-columns: 1fr; }
   .slots { grid-template-columns: 1fr 1fr; }
   .cmd-bar { left: 16px; right: 16px; transform: none; flex-wrap: wrap; }
@@ -551,7 +550,6 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
 .room:hover { border-color: var(--brass); background: rgba(40, 28, 18, 0.7); }
 .room.here { border-color: var(--cheese); box-shadow: 0 0 0 1px rgba(240, 192, 64, 0.4), 0 0 18px rgba(240, 192, 64, 0.15); }
 .room-label { display: flex; justify-content: space-between; align-items: center; padding: 5px 6px; font-size: 11.5px; color: var(--paper-2); gap: 4px; }
-.room-label > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pips { display: inline-flex; gap: 3px; }
 .pips i { width: 7px; height: 7px; border-radius: 50%; background: rgba(243, 230, 200, 0.18); display: inline-block; }
 .pips i.on { background: var(--cheese); box-shadow: 0 0 6px rgba(240, 192, 64, 0.6); }
@@ -636,9 +634,10 @@ h1, h2, h3, .title-font { font-family: var(--font-title); font-weight: 400; lett
   background: var(--paper); color: var(--ink); box-shadow: var(--shadow); font-size: 13.5px;
 }
 .settings-panel.hidden { display: none; }
-/* On sheets with a pinned action row the corner button would cover it: move it up. */
-body[data-screen="report"] .settings-btn, body[data-screen="debrief"] .settings-btn { top: 12px; right: 12px; left: auto; bottom: auto; }
-body[data-screen="report"] .settings-panel, body[data-screen="debrief"] .settings-panel { top: 50px; right: 12px; left: auto; bottom: auto; }
+/* Everywhere except battle the bottom-left button covered page content: park it top-right.
+   Battle keeps bottom-left, where the command bar leaves room for it. */
+body:not([data-screen="battle"]) .settings-btn { top: max(10px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); left: auto; bottom: auto; }
+body:not([data-screen="battle"]) .settings-panel { top: 58px; right: max(12px, env(safe-area-inset-right)); left: auto; bottom: auto; }
 .settings-panel label { display: flex; align-items: center; gap: 8px; }
 .settings-panel label > span:first-child { min-width: 58px; }
 .settings-panel input[type="range"] { flex: 1; accent-color: var(--brass-dark); }
@@ -979,3 +978,52 @@ body[data-screen="report"] .settings-panel, body[data-screen="debrief"] .setting
   .sortie-bar { flex-direction: column; align-items: stretch; }
   .sortie-bar .btn { width: 100%; }
 }
+
+/* ---------- Batch H2: mobile room names, settings top-right, phone map ---------- */
+.base-top { padding-right: 92px; }
+.cmd .n.kbd { font-size: 11px; }
+@media (pointer: coarse) {
+  .cmd .n.kbd { display: none; }
+}
+@media (max-width: 720px) {
+  .base-top { padding: 10px 84px 8px 14px; }
+  .base-top h1 { font-size: 24px; }
+  .res { gap: 10px; font-size: 13px; }
+  .burrow { height: 124px; margin: 8px 10px 0; }
+  .room { width: 15.6%; top: 16px; }
+  .r-samples { left: 0.8%; }
+  .r-furnace { left: 17.3%; }
+  .r-archive { left: 33.8%; }
+  .r-workshop { left: 50.3%; }
+  .r-field { left: 66.8%; }
+  .r-beast { left: 83.3%; }
+  .room-label { flex-direction: column; align-items: center; justify-content: flex-start; padding: 6px 2px 2px; }
+  .room-label > span:first-child {
+    writing-mode: vertical-rl; text-orientation: upright;
+    white-space: nowrap; font-size: 14px; letter-spacing: 0.12em; line-height: 1.15;
+  }
+  .room-label .pips { display: none; }
+  .work { padding: 12px 10px 16px; }
+}
+.map-scroll { width: 100%; }
+@media (max-width: 720px) {
+  .map-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 14px; }
+  .map-scroll .map-board { width: 760px; min-height: 380px; aspect-ratio: auto; margin: 0; }
+  .map-node { min-width: 0; }
+  .map-node .lbl { font-size: 14px; }
+}
+@media (max-width: 560px) {
+  .base-top { flex-wrap: wrap; row-gap: 2px; }
+  .base-top h1 { flex: 0 0 auto; }
+  .res { flex: 1 0 100%; order: 3; }
+}
+.foot-bar {
+  flex: 0 0 auto;
+  margin: 0 18px 10px;
+}
+.sortie-bar.foot-bar { position: static; margin-top: 0; }
+.train-foot { display: flex; justify-content: flex-start; padding-top: 8px; }
+@media (max-width: 720px) {
+  .foot-bar { margin: 0 10px 8px; }
+}
+.train-foot .btn { min-height: 44px; }

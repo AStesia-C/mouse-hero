@@ -1,7 +1,7 @@
 import { CAMPAIGN, campaignEdges, isUnlocked, nodeOf, type CampaignNode } from "../sim/campaign";
 import { getStage } from "../sim/stages";
 import { ENEMY_DEFS } from "../sim/catalog";
-import { ENEMY_LABEL, MODE_LABEL, type EnemyKind, type StageDef, type TerrainKind } from "../sim/types";
+import { ENEMY_LABEL, type EnemyKind, type StageDef, type TerrainKind } from "../sim/types";
 import { el } from "../ui/dom";
 import type { Campaign } from "./state";
 import type { Template } from "../sim/types";
@@ -75,12 +75,11 @@ export function campaignMap(c: Campaign, cb: MapCallbacks): HTMLElement {
     const node = el("button", { class: cls, style: `left:${n.x}%;top:${n.y}%` },
       el("span", { class: "dot", text: done ? "✓" : n.kind === "boss" ? "♛" : open ? "" : "?" }),
       el("span", { class: "lbl", text: open || done ? stage.name : "？？？" }),
-      el("span", { class: "sub", text: open || done ? n.lesson : "" }),
     );
     node.addEventListener("click", () => cb.onSelect(n.id));
     board.append(node);
   }
-  return board;
+  return el("div", { class: "map-scroll hit" }, board);
 }
 
 export function nodeDetail(c: Campaign, id: string, deploy: Template[] = []): { el: HTMLElement; open: boolean; stage: StageDef } {
@@ -100,13 +99,12 @@ export function nodeDetail(c: Campaign, id: string, deploy: Template[] = []): { 
   const terrain = [...new Set((stage.terrain ?? []).map((p) => p.kind))].map((k) => TERRAIN_WORD[k]);
   const rewardText = n.reward.cheese || n.reward.biomass
     ? c.rewarded.includes(id)
-      ? "首通奖励已领取"
-      : `首通奖励：奶酪 +${n.reward.cheese}　生物质 +${n.reward.biomass}　（${n.reward.note}）`
+      ? ""
+      : `首通奖励：奶酪 +${n.reward.cheese}　生物质 +${n.reward.biomass}`
     : "";
   const parts: (HTMLElement | null)[] = [
-    el("div", { class: "mode", text: `${MODE_LABEL[stage.mode]} · ${n.lesson}${done ? " · 已通关" : ""}` }),
+    done ? el("div", { class: "mode", text: "已通关" }) : null,
     el("h3", { text: stage.name }),
-    el("p", { text: stage.blurb }),
     el("p", { class: "meta", text: `目标：${stage.objective}　·　时限 ${stage.timeLimit} 秒` }),
     el("p", { class: "meta", text: `敌情：${enemySummary(stage)}` }),
     terrain.length ? el("p", { class: "meta", text: `地形：${terrain.join("；")}` }) : null,
